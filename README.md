@@ -6,6 +6,8 @@
 
 ## Как это выглядит
 
+[![Демонстрация работы](./.github/readme_assets/demo.gif)](./.github/readme_assets/demo.webm)
+
 ![Ёлка в терминале](.github/readme_assets/screenshot.webp)
 
 ![Ёлка на экране CRT-монитора](.github/readme_assets/screenshot-crt.webp)
