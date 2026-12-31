@@ -4,6 +4,12 @@
 гирлянда, мерцающие игрушки, звезда, снег и обратный отсчёт до Нового года.
 Пока ёлка запущена, экран не засыпает.
 
+## Как это выглядит
+
+![Ёлка в терминале](.github/readme_assets/screenshot.webp)
+
+![Ёлка на экране CRT-монитора](.github/readme_assets/screenshot-crt.webp)
+
 ## Установка и запуск
 
 Готовые бинарники для Linux, macOS, Windows и OpenBSD публикуются в
@@ -61,6 +67,7 @@ goreleaser release --clean --snapshot
 Примеры:
 
 ```bash
+./newyear-tree -text "С наступающим! СЧАСТЬЯ, ЗДОРОВЬЯ :D" -countdown
 ./newyear-tree -text "Счастья в новом году!" -speed 70ms
 ./newyear-tree -height 16   # фиксированная высота вместо авто
 ./newyear-tree -countdown -snow 150 -ornament-chars "★●◆"
