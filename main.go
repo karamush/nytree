@@ -8,9 +8,16 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"newyear-tree/internal/config"
-	"newyear-tree/internal/sleeplock"
-	"newyear-tree/internal/ui"
+	"github.com/karamush/nytree/internal/config"
+	"github.com/karamush/nytree/internal/sleeplock"
+	"github.com/karamush/nytree/internal/ui"
+)
+
+// Заполняются при сборке через -ldflags "-X main.version=...".
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
 )
 
 func main() {
@@ -21,6 +28,10 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ошибка:", err)
 		os.Exit(2)
+	}
+	if cfg.ShowVersion {
+		fmt.Printf("newyear-tree %s (commit %s, built %s)\n", version, commit, date)
+		return
 	}
 
 	// Держим экран бодрым, пока ёлка запущена.

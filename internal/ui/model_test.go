@@ -8,7 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"newyear-tree/internal/config"
+	"github.com/karamush/nytree/internal/config"
 )
 
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)

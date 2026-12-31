@@ -20,6 +20,7 @@ type Config struct {
 	Blink         int
 	NoSleepLock   bool
 	Countdown     bool
+	ShowVersion   bool
 }
 
 // Default возвращает настройки по умолчанию.
@@ -54,7 +55,8 @@ func Parse(args []string) (Config, error) {
 	fs.IntVar(&cfg.Blink, "blink", cfg.Blink, "период мигания игрушек и гирлянды в кадрах (2 — в два раза реже частоты кадра)")
 	fs.IntVar(&cfg.Height, "height", cfg.Height, "высота ёлки в строках (0 — на всю высоту окна)")
 	fs.BoolVar(&cfg.NoSleepLock, "no-sleep-lock", cfg.NoSleepLock, "не блокировать засыпание экрана")
-	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года вместе с текстом")
+	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года отдельной строкой под текстом")
+	fs.BoolVar(&cfg.ShowVersion, "version", false, "показать версию и выйти")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err

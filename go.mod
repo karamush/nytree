@@ -1,4 +1,4 @@
-module newyear-tree
+module github.com/karamush/nytree
 
 go 1.24.0
 

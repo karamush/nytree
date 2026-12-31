@@ -9,10 +9,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"newyear-tree/internal/canvas"
-	"newyear-tree/internal/config"
-	"newyear-tree/internal/snow"
-	"newyear-tree/internal/tree"
+	"github.com/karamush/nytree/internal/canvas"
+	"github.com/karamush/nytree/internal/config"
+	"github.com/karamush/nytree/internal/snow"
+	"github.com/karamush/nytree/internal/tree"
 )
 
 const (

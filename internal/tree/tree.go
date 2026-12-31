@@ -5,7 +5,7 @@ package tree
 import (
 	"math/rand"
 
-	"newyear-tree/internal/config"
+	"github.com/karamush/nytree/internal/config"
 )
 
 // Kind — тип ячейки ёлки.
