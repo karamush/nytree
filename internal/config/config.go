@@ -20,6 +20,7 @@ type Config struct {
 	Blink         int
 	NoSleepLock   bool
 	Countdown     bool
+	Fireworks     bool
 	ShowVersion   bool
 }
 
@@ -56,6 +57,7 @@ func Parse(args []string) (Config, error) {
 	fs.IntVar(&cfg.Height, "height", cfg.Height, "высота ёлки в строках (0 — на всю высоту окна)")
 	fs.BoolVar(&cfg.NoSleepLock, "no-sleep-lock", cfg.NoSleepLock, "не блокировать засыпание экрана")
 	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года отдельной строкой под текстом")
+	fs.BoolVar(&cfg.Fireworks, "fireworks", cfg.Fireworks, "включить салюты (без флага запускаются автоматически в Новый год)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "показать версию и выйти")
 
 	if err := fs.Parse(args); err != nil {

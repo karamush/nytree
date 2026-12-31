@@ -11,6 +11,7 @@ import (
 
 	"github.com/karamush/nytree/internal/canvas"
 	"github.com/karamush/nytree/internal/config"
+	"github.com/karamush/nytree/internal/fireworks"
 	"github.com/karamush/nytree/internal/snow"
 	"github.com/karamush/nytree/internal/tree"
 )
@@ -46,9 +47,10 @@ type Model struct {
 	paused        bool
 	snowOn        bool
 
-	tree   *tree.Tree
-	snow   *snow.System
-	canvas *canvas.Canvas
+	tree      *tree.Tree
+	snow      *snow.System
+	fireworks *fireworks.System
+	canvas    *canvas.Canvas
 }
 
 // New создаёт модель с настройками по умолчанию.
@@ -60,6 +62,7 @@ func New(cfg config.Config) *Model {
 		snowOn: true,
 	}
 	m.snow = snow.New(m.width, m.height, m.snowCount())
+	m.fireworks = fireworks.New(m.width, m.height)
 	m.relayout()
 	return m
 }
@@ -153,6 +156,22 @@ func (m *Model) relayout() {
 	if m.snow != nil {
 		m.snow.Resize(m.width, m.height, m.snowCount())
 	}
+	if m.fireworks != nil {
+		m.fireworks.Resize(m.width, m.height)
+		treeX := (m.width - m.tree.W) / 2
+		m.fireworks.SetTreeBounds(treeX, treeX+m.tree.W-1)
+	}
+}
+
+// IsNewYear сообщает, что сейчас Новый год (1 января по местному времени).
+func IsNewYear(now time.Time) bool {
+	return now.Month() == time.January && now.Day() == 1
+}
+
+// fireworksActiveAt — салюты включены флагом -fireworks или сами загораются
+// в Новый год.
+func (m *Model) fireworksActiveAt(now time.Time) bool {
+	return m.cfg.Fireworks || IsNewYear(now)
 }
 
 // Update обрабатывает сообщения Bubble Tea.
@@ -166,7 +185,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		if !m.paused {
 			m.frame++
-			m.snow.Update(m.cfg.Speed.Seconds())
+			dt := m.cfg.Speed.Seconds()
+			m.snow.Update(dt)
+			if m.fireworksActiveAt(time.Now()) {
+				m.fireworks.Update(dt)
+			}
 		}
 		return m, m.tick()
 
@@ -213,6 +236,14 @@ func (m *Model) View() string {
 		top = 0
 	}
 	treeX := (m.width - t.W) / 2
+
+	// Салюты рисуются первыми, под ёлкой: даже если частицы залетят в её
+	// сторону, они окажутся за ветвями и не появятся на самой ёлке.
+	if m.fireworks != nil && m.fireworksActiveAt(time.Now()) {
+		m.fireworks.Draw(func(x, y int, r rune, sgr string) {
+			c.Set(x, y, r, sgr)
+		})
+	}
 
 	// Макушка.
 	m.drawStar(treeX, top)

@@ -194,6 +194,60 @@ func TestBlinkCadence(t *testing.T) {
 	}
 }
 
+// Салюты включаются флагом -fireworks, а без флага — автоматически в Новый год.
+func TestFireworksActivation(t *testing.T) {
+	loc := time.Local
+	cases := []struct {
+		now  time.Time
+		want bool
+	}{
+		{time.Date(2026, 12, 31, 23, 59, 59, 0, loc), false},
+		{time.Date(2027, 1, 1, 0, 0, 0, 0, loc), true},
+		{time.Date(2027, 1, 1, 23, 59, 59, 0, loc), true},
+		{time.Date(2027, 1, 2, 0, 0, 0, 0, loc), false},
+		{time.Date(2026, 7, 1, 12, 0, 0, 0, loc), false},
+	}
+	for _, tc := range cases {
+		if got := IsNewYear(tc.now); got != tc.want {
+			t.Errorf("IsNewYear(%v) = %v, ожидалось %v", tc.now, got, tc.want)
+		}
+	}
+
+	cfg := config.Default()
+	m := New(cfg)
+	if m.fireworksActiveAt(time.Date(2026, 12, 31, 23, 59, 59, 0, loc)) {
+		t.Error("без флага салюты не должны идти до Нового года")
+	}
+	if !m.fireworksActiveAt(time.Date(2027, 1, 1, 0, 0, 0, 0, loc)) {
+		t.Error("без флага салюты должны включаться автоматически в Новый год")
+	}
+
+	cfg.Fireworks = true
+	mf := New(cfg)
+	if !mf.fireworksActiveAt(time.Date(2026, 7, 1, 12, 0, 0, 0, loc)) {
+		t.Error("с флагом -fireworks салюты должны идти в любое время")
+	}
+}
+
+// С флагом -fireworks ракеты взлетают и взрываются в залпы.
+func TestFireworksAnimateWithFlag(t *testing.T) {
+	cfg := config.Default()
+	cfg.Fireworks = true
+	cfg.Countdown = false
+	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	sawParticles := false
+	for i := 0; i < 80; i++ {
+		m.Update(tickMsg{})
+		if m.fireworks.Particles() > 0 {
+			sawParticles = true
+		}
+	}
+	if !sawParticles {
+		t.Fatal("салюты не дали залпов за 8 секунд")
+	}
+}
+
 // Плотность снега по умолчанию уменьшена на 20% (64 частицы на 80×24).
 func TestDefaultSnowDensity(t *testing.T) {
 	cfg := config.Default()
