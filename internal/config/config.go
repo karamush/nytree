@@ -22,6 +22,15 @@ type Config struct {
 	Countdown     bool
 	Fireworks     bool
 	ShowVersion   bool
+
+	// Режим работы: TUI по умолчанию или веб-сервер (взаимоисключающе).
+	TUI  bool
+	Web  bool
+	Addr string // адрес HTTP-сервера в веб-режиме
+	// Веб-режим: чат.
+	HistoryFile string // файл истории чата (JSONL)
+	ChatRate    int    // лимит сообщений в минуту на подключение
+	ModKey      string // секретный ключ модератора (пусто — модерация выключена)
 }
 
 // Default возвращает настройки по умолчанию.
@@ -38,6 +47,11 @@ func Default() Config {
 		Blink:         2, // в два раза реже частоты кадра
 		NoSleepLock:   false,
 		Countdown:     false,
+		TUI:           true,
+		Web:           false,
+		Addr:          ":8080",
+		HistoryFile:   "chat_history.jsonl",
+		ChatRate:      10,
 	}
 }
 
@@ -59,9 +73,28 @@ func Parse(args []string) (Config, error) {
 	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года отдельной строкой под текстом")
 	fs.BoolVar(&cfg.Fireworks, "fireworks", cfg.Fireworks, "включить салюты (без флага запускаются автоматически в Новый год)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "показать версию и выйти")
+	tuiFlag := fs.Bool("tui", false, "TUI-режим (по умолчанию, если не указан -web)")
+	webFlag := fs.Bool("web", false, "веб-режим: ёлка и чат в браузере, без TUI (взаимоисключающе с -tui)")
+	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "адрес HTTP-сервера в веб-режиме (например :8080 или 127.0.0.1:8080)")
+	fs.StringVar(&cfg.HistoryFile, "history", cfg.HistoryFile, "файл истории чата в веб-режиме (JSONL, пусто — не сохранять)")
+	fs.IntVar(&cfg.ChatRate, "chat-rate", cfg.ChatRate, "лимит сообщений чата в минуту с одного подключения")
+	fs.StringVar(&cfg.ModKey, "mod-key", cfg.ModKey, "секретный ключ модератора (URL ?mod=ключ); пусто — модерация выключена")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
+	}
+
+	if *tuiFlag && *webFlag {
+		return cfg, fmt.Errorf("-tui и -web взаимоисключающие: выберите один режим")
+	}
+	switch {
+	case *webFlag:
+		cfg.TUI, cfg.Web = false, true
+	case *tuiFlag:
+		cfg.TUI, cfg.Web = true, false
+	default:
+		// По умолчанию включён TUI.
+		cfg.TUI, cfg.Web = true, false
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -89,6 +122,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Ornaments && c.OrnamentChars == "" {
 		return fmt.Errorf("ornament-chars пуст, а игрушки включены")
+	}
+	if c.TUI && c.Web {
+		return fmt.Errorf("-tui и -web взаимоисключающие: выберите один режим")
+	}
+	if c.Web && c.Addr == "" {
+		return fmt.Errorf("addr не может быть пустым в веб-режиме")
+	}
+	if c.ChatRate < 1 {
+		return fmt.Errorf("chat-rate должен быть не меньше 1 сообщения в минуту: %d", c.ChatRate)
 	}
 	return nil
 }

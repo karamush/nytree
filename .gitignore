@@ -33,3 +33,6 @@ go.work.sum
 # Editor/IDE
 .idea/
 .vscode/
+
+# история чата веб-режима
+/chat_history.jsonl

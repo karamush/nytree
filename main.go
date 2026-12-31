@@ -1,16 +1,21 @@
-// newyear-tree — анимированная новогодняя ёлка в терминале.
+// newyear-tree — анимированная новогодняя ёлка в терминале и в браузере.
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/karamush/nytree/internal/config"
 	"github.com/karamush/nytree/internal/sleeplock"
 	"github.com/karamush/nytree/internal/ui"
+	"github.com/karamush/nytree/internal/web"
 )
 
 // Заполняются при сборке через -ldflags "-X main.version=...".
@@ -34,6 +39,14 @@ func main() {
 		return
 	}
 
+	if cfg.Web {
+		if err := runWeb(cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "ошибка:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Держим экран бодрым, пока ёлка запущена.
 	release := sleeplock.Acquire(!cfg.NoSleepLock)
 	defer release()
@@ -44,4 +57,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ошибка:", err)
 		os.Exit(1)
 	}
+}
+
+// runWeb запускает веб-режим: HTTP-сервер, WebSocket-чат и лог в stdout.
+func runWeb(cfg config.Config) error {
+	logger := log.New(os.Stdout, "", log.LstdFlags)
+	srv, err := web.New(cfg, logger)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return srv.Run(ctx)
 }

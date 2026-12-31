@@ -1,0 +1,346 @@
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #17171a;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  background: #17171a;
+}
+
+/* ---------- Чат ---------- */
+
+.chat {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 10;
+  width: 350px;
+  height: min(460px, 62vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f0f0f5;
+  background: rgba(18, 18, 28, 0.56);
+  -webkit-backdrop-filter: blur(7px) saturate(130%);
+  backdrop-filter: blur(7px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  transition: height 0.18s ease;
+}
+
+.chat.collapsed {
+  height: auto;
+}
+
+.chat.collapsed .chat-body {
+  display: none;
+}
+
+.chat.collapsed .chat-header {
+  border-bottom: none;
+}
+
+.chat.dragged {
+  right: auto;
+  bottom: auto;
+}
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.chat-header:active {
+  cursor: grabbing;
+}
+
+.chat-title {
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.chat-online {
+  margin-left: auto;
+  font-size: 12px;
+  color: #9fe8a4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: #eeeeF3;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.chat-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+}
+
+.name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #c9c9d4;
+}
+
+.name-row label {
+  white-space: nowrap;
+}
+
+input[type="text"] {
+  min-width: 0;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px;
+  outline: none;
+}
+
+input[type="text"]:focus {
+  border-color: rgba(120, 200, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(80, 170, 255, 0.15);
+}
+
+.name-row input {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}
+
+.msg {
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.msg-head {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.msg-author {
+  font-weight: 700;
+}
+
+.msg-time {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.msg-time.has-tz {
+  cursor: pointer;
+  text-decoration: underline dotted rgba(255, 255, 255, 0.35);
+  text-underline-offset: 2px;
+}
+
+.msg-tz {
+  font-size: 10px;
+  color: #ffd479;
+  white-space: nowrap;
+  cursor: pointer;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.msg-delete {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.06);
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.msg-delete:hover {
+  color: #fff;
+  background: rgba(229, 72, 77, 0.75);
+}
+
+.tz-tip {
+  position: fixed;
+  z-index: 30;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 8px 10px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #f2f2f7;
+  white-space: pre-line;
+  background: rgba(20, 20, 30, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.tz-tip[hidden] {
+  display: none;
+}
+
+.msg-text {
+  color: #f4f4f8;
+  white-space: pre-wrap;
+}
+
+.msg.system {
+  font-style: italic;
+  color: #b9b9c6;
+}
+
+.chat-error {
+  font-size: 12px;
+  color: #ffb3a7;
+}
+
+.chat-error:empty {
+  display: none;
+}
+
+.chat-form {
+  display: flex;
+  gap: 6px;
+}
+
+.chat-form input {
+  flex: 1;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.chat-form button {
+  flex-shrink: 0;
+  padding: 0 14px;
+  font-size: 16px;
+  color: #fff;
+  background: linear-gradient(135deg, #2ea043, #1f7a34);
+  border: none;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.chat-form button:hover {
+  filter: brightness(1.1);
+}
+
+.chat-form button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-unread {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  background: #e5484d;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.chat-unread[hidden] {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .chat {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    height: min(46vh, 380px);
+    border-radius: 12px;
+  }
+
+  .chat.collapsed {
+    left: auto;
+    right: 8px;
+    width: auto;
+    min-width: 190px;
+  }
+
+  /* 16px — чтобы iOS не зумил при фокусе на поле ввода */
+  .name-row input,
+  .chat-form input {
+    font-size: 16px;
+  }
+}
