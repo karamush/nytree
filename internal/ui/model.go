@@ -20,17 +20,19 @@ const (
 	defaultH = 24
 
 	// Сколько строк нужно кроме самой ёлки: пустая строка, текст, подсказка.
-	extraRows = 3
+	// В режиме обратного отсчёта добавляется ещё одна строка под отсчёт.
+	baseExtraRows = 3
 )
 
 var (
-	fillPalette  = []int{46, 40, 34, 28}
-	edgePalette  = []int{40, 34, 28, 22}
-	lightPalette = []int{196, 226, 46, 51, 201, 208, 93}
-	ornPalette   = []int{196, 201, 51, 226, 208, 93, 231}
-	starChars    = []rune{'*', '+', '★', '✦'}
-	starPalette  = []int{226, 220, 214, 231}
-	textPalette  = []int{226, 214, 208, 196, 201, 51, 46}
+	fillPalette      = []int{46, 40, 34, 28}
+	edgePalette      = []int{40, 34, 28, 22}
+	lightPalette     = []int{196, 226, 46, 51, 201, 208, 93}
+	ornPalette       = []int{196, 201, 51, 226, 208, 93, 231}
+	starChars        = []rune{'*', '+', '★', '✦'}
+	starPalette      = []int{226, 220, 214, 231}
+	textPalette      = []int{226, 214, 208, 196, 201, 51, 46}
+	countdownPalette = []int{51, 45, 123, 231}
 )
 
 type tickMsg struct{}
@@ -95,9 +97,23 @@ func trunkRows(h int) int {
 	return 1
 }
 
+// extraRows — число строк под ёлкой (пустая строка, текст, отсчёт, подсказка).
+func (m *Model) extraRows() int {
+	if m.cfg.Countdown {
+		return baseExtraRows + 1
+	}
+	return baseExtraRows
+}
+
+// blinkStep — номер шага мигания: игрушки и гирлянда обновляются раз в
+// cfg.Blink кадров, а не каждый кадр.
+func (m *Model) blinkStep() int {
+	return m.frame / max(m.cfg.Blink, 1)
+}
+
 // fits сообщает, помещается ли ёлка высоты h в текущее окно.
 func (m *Model) fits(h int) bool {
-	return 1+h+trunkRows(h)+extraRows <= m.height && 2*h+1 <= m.width
+	return 1+h+trunkRows(h)+m.extraRows() <= m.height && 2*h+1 <= m.width
 }
 
 // fitHeight подбирает высоту ёлки. При cfg.Height == 0 берётся максимальная
@@ -110,7 +126,7 @@ func (m *Model) fitHeight() int {
 		}
 		return h
 	}
-	cand := min((m.width-1)/2, m.height-extraRows-2)
+	cand := min((m.width-1)/2, m.height-m.extraRows()-2)
 	if cand < 3 {
 		return 3
 	}
@@ -182,10 +198,16 @@ func (m *Model) View() string {
 	tRows := trunkRows(t.H)
 	treeRows := 1 + foliageRows + tRows
 
-	// Раскладка по вертикали: подсказка — в последней строке, текст — над ней,
-	// пустая строка — между текстом и ёлкой.
+	// Раскладка по вертикали: подсказка — в последней строке, над ней текст,
+	// ещё выше (если включён) обратный отсчёт, а между текстом и ёлкой —
+	// пустая строка.
 	hintY := m.height - 1
 	textY := m.height - 2
+	countdownY := -1
+	if m.cfg.Countdown {
+		countdownY = m.height - 2
+		textY = m.height - 3
+	}
 	top := textY - 1 - treeRows
 	if top < 0 {
 		top = 0
@@ -221,12 +243,13 @@ func (m *Model) View() string {
 		})
 	}
 
-	// Текст или обратный отсчёт.
-	text := m.cfg.Text
-	if m.cfg.Countdown {
-		text = CountdownText(time.Now())
+	// Текст под ёлкой, а под ним — обратный отсчёт (если включён).
+	m.drawCentered(m.cfg.Text, textY, canvas.FgBold(textPalette[(m.frame/10)%len(textPalette)]))
+	if countdownY >= 0 {
+		cd := CountdownText(time.Now())
+		sgr := canvas.FgBold(countdownPalette[(m.frame/10)%len(countdownPalette)])
+		m.drawCentered(cd, countdownY, sgr)
 	}
-	m.drawCentered(text, textY, canvas.FgBold(textPalette[(m.frame/10)%len(textPalette)]))
 
 	// Подсказка внизу.
 	hint := "q — выход · пробел — пауза · s — снег"
@@ -243,8 +266,9 @@ func (m *Model) drawStar(x, y int) {
 	if st.R == 0 {
 		return
 	}
-	ch := starChars[(m.frame/4+st.Phase)%len(starChars)]
-	sgr := canvas.FgBold(starPalette[(m.frame/3)%len(starPalette)])
+	step := m.blinkStep()
+	ch := starChars[(step/4+st.Phase)%len(starChars)]
+	sgr := canvas.FgBold(starPalette[(step/3)%len(starPalette)])
 	m.canvas.Set(x+m.tree.StarCol, y, ch, sgr)
 }
 
@@ -260,15 +284,17 @@ func (m *Model) drawTreeCell(x, y, col, row int, cell tree.Cell, rows int) {
 		sgr = canvas.Fg(fillPalette[gradIdx(row, rows, len(fillPalette))])
 	case tree.KindLight:
 		r = cell.R
-		lit := (m.frame/2+cell.Phase)%3 != 0
+		step := m.blinkStep()
+		lit := (step/2+cell.Phase)%3 != 0
 		if lit {
-			sgr = canvas.FgBold(lightPalette[(m.frame/6+cell.Phase)%len(lightPalette)])
+			sgr = canvas.FgBold(lightPalette[(step/6+cell.Phase)%len(lightPalette)])
 		} else {
 			sgr = canvas.Fg(238)
 		}
 	case tree.KindOrnament:
 		r = cell.R
-		sgr = canvas.FgBold(ornPalette[(m.frame/8+cell.Phase)%len(ornPalette)])
+		step := m.blinkStep()
+		sgr = canvas.FgBold(ornPalette[(step/8+cell.Phase)%len(ornPalette)])
 	case tree.KindTrunk:
 		r = cell.R
 		sgr = canvas.Fg(94)

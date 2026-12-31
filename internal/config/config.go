@@ -17,6 +17,7 @@ type Config struct {
 	OrnamentChars string
 	Star          bool
 	Height        int
+	Blink         int
 	NoSleepLock   bool
 	Countdown     bool
 }
@@ -26,12 +27,13 @@ func Default() Config {
 	return Config{
 		Text:          "С Новым годом!",
 		Speed:         100 * time.Millisecond,
-		Snow:          80,
+		Snow:          64,
 		Lights:        true,
 		Ornaments:     true,
 		OrnamentChars: "o@*",
 		Star:          true,
 		Height:        0, // 0 — автоматически, на всю высоту окна
+		Blink:         2, // в два раза реже частоты кадра
 		NoSleepLock:   false,
 		Countdown:     false,
 	}
@@ -49,9 +51,10 @@ func Parse(args []string) (Config, error) {
 	fs.BoolVar(&cfg.Ornaments, "ornaments", cfg.Ornaments, "включить игрушки")
 	fs.StringVar(&cfg.OrnamentChars, "ornament-chars", cfg.OrnamentChars, "символы игрушек")
 	fs.BoolVar(&cfg.Star, "star", cfg.Star, "звезда на макушке")
+	fs.IntVar(&cfg.Blink, "blink", cfg.Blink, "период мигания игрушек и гирлянды в кадрах (2 — в два раза реже частоты кадра)")
 	fs.IntVar(&cfg.Height, "height", cfg.Height, "высота ёлки в строках (0 — на всю высоту окна)")
 	fs.BoolVar(&cfg.NoSleepLock, "no-sleep-lock", cfg.NoSleepLock, "не блокировать засыпание экрана")
-	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года вместо текста")
+	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года вместе с текстом")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -76,6 +79,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Snow < 0 {
 		return fmt.Errorf("snow не может быть отрицательным: %d", c.Snow)
+	}
+	if c.Blink < 1 {
+		return fmt.Errorf("blink должен быть не меньше 1 кадра: %d", c.Blink)
 	}
 	if c.Ornaments && c.OrnamentChars == "" {
 		return fmt.Errorf("ornament-chars пуст, а игрушки включены")

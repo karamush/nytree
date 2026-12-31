@@ -126,12 +126,86 @@ func TestSnowScalesWithWindow(t *testing.T) {
 	}
 }
 
-func TestCountdownMode(t *testing.T) {
+// В режиме -countdown текст и отсчёт показываются вместе, а ёлка становится
+// на строку ниже, чтобы всё поместилось.
+func TestCountdownShownWithText(t *testing.T) {
+	plainCfg := config.Default()
+	plainCfg.Countdown = false
+	plain := New(plainCfg)
+	plain.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
 	cfg := config.Default()
 	cfg.Countdown = true
 	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
 	v := stripANSI(m.View())
+	if !strings.Contains(v, cfg.Text) {
+		t.Errorf("в кадре нет текста вместе с отсчётом:\n%s", v)
+	}
 	if !strings.Contains(v, "До Нового года") && !strings.Contains(v, "С Новым годом") {
 		t.Errorf("нет отсчёта в кадре:\n%s", v)
+	}
+	if m.tree.H != plain.tree.H-1 {
+		t.Errorf("высота ёлки с отсчётом = %d, без отсчёта = %d, ожидалось на 1 меньше", m.tree.H, plain.tree.H)
+	}
+	if lines := strings.Split(v, "\n"); len(lines) != 30 {
+		t.Errorf("ожидалось 30 строк, получилось %d", len(lines))
+	}
+}
+
+// Мигание игрушек и гирлянды по умолчанию обновляется раз в 2 кадра.
+func TestBlinkCadence(t *testing.T) {
+	cfg := config.Default()
+	cfg.Countdown = false
+	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	viewAt := func(frame int) string {
+		m.frame = frame
+		return m.View()
+	}
+	v0, v1, v2, v3, v4 := viewAt(0), viewAt(1), viewAt(2), viewAt(3), viewAt(4)
+	for i, v := range []string{v1, v2, v3} {
+		if v != v0 {
+			t.Errorf("кадр %d отличается от кадра 0, хотя при blink=2 гирлянда должна меняться раз в 4 кадра", i+1)
+		}
+	}
+	if v0 == v4 {
+		t.Error("на 4-м кадре картинка не изменилась, хотя при blink=2 гирлянда должна мигнуть")
+	}
+
+	// С blink=1 мигание вдвое чаще: гирлянда меняется каждые 2 кадра.
+	cfg1 := config.Default()
+	cfg1.Countdown = false
+	cfg1.Blink = 1
+	m1 := New(cfg1)
+	m1.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m1.frame = 0
+	a := m1.View()
+	m1.frame = 1
+	b := m1.View()
+	m1.frame = 2
+	c := m1.View()
+	if a != b {
+		t.Error("при blink=1 картинка изменилась на нечётном кадре")
+	}
+	if b == c {
+		t.Error("при blink=1 гирлянда не мигнула на втором кадре")
+	}
+}
+
+// Плотность снега по умолчанию уменьшена на 20% (64 частицы на 80×24).
+func TestDefaultSnowDensity(t *testing.T) {
+	cfg := config.Default()
+	if cfg.Snow != 64 {
+		t.Fatalf("snow по умолчанию = %d, ожидалось 64", cfg.Snow)
+	}
+	if cfg.Blink != 2 {
+		t.Fatalf("blink по умолчанию = %d, ожидалось 2", cfg.Blink)
+	}
+	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if got := m.snow.Count(); got != 64 {
+		t.Errorf("частиц снега на 80×24 = %d, ожидалось 64", got)
 	}
 }
