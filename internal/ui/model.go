@@ -3,6 +3,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -72,11 +73,19 @@ func (m *Model) tick() tea.Cmd {
 	})
 }
 
+// snowCount пересчитывает число частиц под площадь окна: cfg.Snow задаёт
+// плотность на эталонный экран 80×24, поэтому снег покрывает всю ширину и
+// высоту любого терминала.
 func (m *Model) snowCount() int {
-	if !m.snowOn {
+	if !m.snowOn || m.cfg.Snow <= 0 {
 		return 0
 	}
-	return m.cfg.Snow
+	const baseArea = 80 * 24
+	n := int(math.Round(float64(m.cfg.Snow) * float64(m.width*m.height) / float64(baseArea)))
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 func trunkRows(h int) int {
@@ -86,17 +95,29 @@ func trunkRows(h int) int {
 	return 1
 }
 
-// fitHeight подбирает высоту ёлки, чтобы она влезла в терминал.
+// fits сообщает, помещается ли ёлка высоты h в текущее окно.
+func (m *Model) fits(h int) bool {
+	return 1+h+trunkRows(h)+extraRows <= m.height && 2*h+1 <= m.width
+}
+
+// fitHeight подбирает высоту ёлки. При cfg.Height == 0 берётся максимальная
+// высота, помещающаяся в окно; явно заданная высота ограничивается окном.
 func (m *Model) fitHeight() int {
-	h := m.cfg.Height
-	for h > 3 {
-		t := trunkRows(h)
-		if 1+h+t+extraRows <= m.height && 2*h+1 <= m.width {
-			break
+	if m.cfg.Height > 0 {
+		h := m.cfg.Height
+		for h > 3 && !m.fits(h) {
+			h--
 		}
-		h--
+		return h
 	}
-	return h
+	cand := min((m.width-1)/2, m.height-extraRows-2)
+	if cand < 3 {
+		return 3
+	}
+	for cand > 3 && !m.fits(cand) {
+		cand--
+	}
+	return cand
 }
 
 // relayout пересоздаёт ёлку и холст под текущий размер терминала.

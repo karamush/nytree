@@ -25,27 +25,26 @@ type System struct {
 
 // New создаёт систему снега.
 func New(w, h, count int) *System {
-	s := &System{W: w, H: h, rng: rand.New(rand.NewSource(42))}
+	s := &System{W: max(w, 1), H: max(h, 1), rng: rand.New(rand.NewSource(42))}
 	s.ensure(count)
-	s.placeAll()
 	return s
 }
 
 // Count возвращает число частиц.
 func (s *System) Count() int { return len(s.P) }
 
+// ensure приводит число частиц к count: лишние отбрасываются, недостающие
+// создаются полностью инициализированными (с ненулевой скоростью и случайной
+// позицией по всему экрану).
 func (s *System) ensure(count int) {
+	if count < 0 {
+		count = 0
+	}
 	for len(s.P) < count {
-		s.P = append(s.P, Flake{})
+		s.P = append(s.P, s.newFlake(true))
 	}
 	if len(s.P) > count {
 		s.P = s.P[:count]
-	}
-}
-
-func (s *System) placeAll() {
-	for i := range s.P {
-		s.P[i] = s.newFlake(true)
 	}
 }
 
@@ -73,18 +72,31 @@ func (s *System) newFlake(anywhere bool) Flake {
 	return f
 }
 
-// Resize подстраивает частицы под новый размер экрана.
+// Resize подстраивает частицы под новый размер экрана: существующие
+// пропорционально растягиваются на всю новую ширину и высоту, новые
+// создаются сразу по всему экрану.
 func (s *System) Resize(w, h, count int) {
-	s.W, s.H = w, h
-	s.ensure(count)
-	for i := range s.P {
-		if s.P[i].X >= float64(w) {
-			s.P[i].X = s.rng.Float64() * float64(max(w, 1))
-		}
-		if s.P[i].Y >= float64(h) {
-			s.P[i].Y = s.rng.Float64() * float64(max(h, 1))
+	w, h = max(w, 1), max(h, 1)
+	oldW, oldH := max(s.W, 1), max(s.H, 1)
+
+	if len(s.P) > count {
+		s.P = s.P[:max(count, 0)]
+	}
+	if w != oldW || h != oldH {
+		for i := range s.P {
+			p := &s.P[i]
+			p.X = p.X * float64(w) / float64(oldW)
+			p.Y = p.Y * float64(h) / float64(oldH)
+			if p.X < 0 || p.X >= float64(w) {
+				p.X = s.rng.Float64() * float64(w)
+			}
+			if p.Y < 0 || p.Y >= float64(h) {
+				p.Y = s.rng.Float64() * float64(h)
+			}
 		}
 	}
+	s.W, s.H = w, h
+	s.ensure(count)
 }
 
 // Update сдвигает снег на dt секунд.

@@ -62,6 +62,70 @@ func TestFitsSmallTerminal(t *testing.T) {
 	}
 }
 
+// По умолчанию ёлка занимает всю доступную высоту окна и растёт при ресайзе.
+func TestTreeGrowsWithTerminal(t *testing.T) {
+	cfg := config.Default()
+	cfg.Height = 0
+	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	h1 := m.tree.H
+	if h1 != 24 { // 30 - 3(подписи) - 1(звезда) - 2(ствол) = 24
+		t.Fatalf("высота ёлки при окне 30 строк = %d, ожидалось 24", h1)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
+	h2 := m.tree.H
+	if h2 <= h1 {
+		t.Fatalf("после увеличения окна ёлка не выросла: было %d, стало %d", h1, h2)
+	}
+	if h2 != 44 { // 50 - 3 - 1 - 2
+		t.Fatalf("высота ёлки при окне 50 строк = %d, ожидалось 44", h2)
+	}
+}
+
+// Клавиша s должна выключать и снова включать снег.
+func TestSnowToggle(t *testing.T) {
+	cfg := config.Default()
+	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if m.snow.Count() == 0 {
+		t.Fatal("снег не появился при старте")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.snow.Count() != 0 {
+		t.Fatalf("снег не выключился: %d частиц", m.snow.Count())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.snow.Count() == 0 {
+		t.Fatal("снег не включился обратно")
+	}
+	// После включения частицы должны быть живыми и разнесёнными по ширине.
+	maxX := 0.0
+	for _, p := range m.snow.P {
+		if p.Speed <= 0 {
+			t.Fatal("после включения есть снежинки с нулевой скоростью")
+		}
+		if p.X > maxX {
+			maxX = p.X
+		}
+	}
+	if maxX <= 80 {
+		t.Errorf("снег после включения не на всю ширину: maxX=%.1f", maxX)
+	}
+}
+
+// Плотность снега масштабируется с размером окна.
+func TestSnowScalesWithWindow(t *testing.T) {
+	cfg := config.Default()
+	m := New(cfg)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	small := m.snow.Count()
+	m.Update(tea.WindowSizeMsg{Width: 240, Height: 72})
+	big := m.snow.Count()
+	if big <= small*4 {
+		t.Errorf("снег не масштабируется с окном: было %d, стало %d", small, big)
+	}
+}
+
 func TestCountdownMode(t *testing.T) {
 	cfg := config.Default()
 	cfg.Countdown = true

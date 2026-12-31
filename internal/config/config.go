@@ -31,7 +31,7 @@ func Default() Config {
 		Ornaments:     true,
 		OrnamentChars: "o@*",
 		Star:          true,
-		Height:        12,
+		Height:        0, // 0 — автоматически, на всю высоту окна
 		NoSleepLock:   false,
 		Countdown:     false,
 	}
@@ -44,12 +44,12 @@ func Parse(args []string) (Config, error) {
 	fs := flag.NewFlagSet("newyear-tree", flag.ContinueOnError)
 	fs.StringVar(&cfg.Text, "text", cfg.Text, "текст под ёлкой")
 	fs.DurationVar(&cfg.Speed, "speed", cfg.Speed, "интервал кадра (например 100ms, 50ms, 1s)")
-	fs.IntVar(&cfg.Snow, "snow", cfg.Snow, "плотность снега (число частиц, 0 — выключить)")
+	fs.IntVar(&cfg.Snow, "snow", cfg.Snow, "плотность снега (частиц на экран 80×24, 0 — выключить)")
 	fs.BoolVar(&cfg.Lights, "lights", cfg.Lights, "включить гирлянду")
 	fs.BoolVar(&cfg.Ornaments, "ornaments", cfg.Ornaments, "включить игрушки")
 	fs.StringVar(&cfg.OrnamentChars, "ornament-chars", cfg.OrnamentChars, "символы игрушек")
 	fs.BoolVar(&cfg.Star, "star", cfg.Star, "звезда на макушке")
-	fs.IntVar(&cfg.Height, "height", cfg.Height, "высота ёлки в строках")
+	fs.IntVar(&cfg.Height, "height", cfg.Height, "высота ёлки в строках (0 — на всю высоту окна)")
 	fs.BoolVar(&cfg.NoSleepLock, "no-sleep-lock", cfg.NoSleepLock, "не блокировать засыпание экрана")
 	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года вместо текста")
 
@@ -68,8 +68,11 @@ func (c *Config) Validate() error {
 	if c.Speed < 10*time.Millisecond {
 		return fmt.Errorf("speed слишком маленький: %v (минимум 10ms)", c.Speed)
 	}
-	if c.Height < 3 {
-		return fmt.Errorf("height слишком маленькая: %d (минимум 3)", c.Height)
+	if c.Height < 0 {
+		return fmt.Errorf("height не может быть отрицательной: %d (0 — на всю высоту окна)", c.Height)
+	}
+	if c.Height > 0 && c.Height < 3 {
+		return fmt.Errorf("height слишком маленькая: %d (минимум 3 или 0 — авто)", c.Height)
 	}
 	if c.Snow < 0 {
 		return fmt.Errorf("snow не может быть отрицательным: %d", c.Snow)
