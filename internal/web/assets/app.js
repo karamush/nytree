@@ -253,26 +253,42 @@
   }
 
   function fwPickX(treeLeft, treeRight) {
-    if (!tree) {
-      if (cols < 6) return null;
-      return 2 + fireworks.rng() * (cols - 4);
-    }
+    if (cols < 6) return null;
+    const rng = fireworks.rng;
     const edge = 2;
+    if (!tree) return edge + rng() * (cols - 1 - 2 * edge);
     const margin = 3;
+    // Боковые полосы слева и справа от ёлки.
+    const lanes = [];
     const l0 = edge;
     const l1 = treeLeft - margin - 1;
     const r0 = treeRight + margin + 1;
     const r1 = cols - 1 - edge;
-    let lw = l1 - l0 + 1;
-    let rw = r1 - r0 + 1;
-    if (lw < 4) lw = 0;
-    if (rw < 4) rw = 0;
-    if (!lw && !rw) return null;
-    const rng = fireworks.rng;
-    if (lw && (!rw || rng() * (lw + rw) < lw)) {
-      return l0 + rng() * (lw - 1);
+    const lw = l1 - l0 + 1 >= 4 ? l1 - l0 + 1 : 0;
+    const rw = r1 - r0 + 1 >= 4 ? r1 - r0 + 1 : 0;
+    if (lw) lanes.push({ from: l0, width: lw, weight: lw });
+    if (rw) lanes.push({ from: r0, width: rw, weight: rw });
+    if (!lanes.length) {
+      // На узком экране (телефон) ёлка занимает почти всю ширину — пускаем
+      // салюты по всему экрану, в том числе поверх ёлки.
+      return edge + rng() * Math.max(1, cols - 1 - 2 * edge);
     }
-    return r0 + rng() * (rw - 1);
+    // Иногда залпы должны быть видны и поверх ёлки, а не только по бокам.
+    const treeA = Math.max(edge, treeLeft);
+    const treeB = Math.min(cols - 1 - edge, treeRight);
+    const tw = treeB - treeA + 1;
+    if (tw >= 4) {
+      lanes.push({ from: treeA, width: tw, weight: Math.max(4, Math.floor(tw / 2)) });
+    }
+    let total = 0;
+    for (const lane of lanes) total += lane.weight;
+    let roll = rng() * total;
+    for (const lane of lanes) {
+      roll -= lane.weight;
+      if (roll <= 0) return lane.from + rng() * (lane.width - 1);
+    }
+    const last = lanes[lanes.length - 1];
+    return last.from + rng() * (last.width - 1);
   }
 
   function fwSpawn() {
@@ -526,9 +542,11 @@
 
   function drawFrame() {
     resetGrid();
-    if (fireworksActive()) drawFireworks();
     drawTree();
     drawSnow();
+    // Салюты рисуем поверх ёлки и снега, чтобы они были видны и на узких
+    // экранах, где ёлка занимает почти всю ширину.
+    if (fireworksActive()) drawFireworks();
 
     const textColor = TEXT_PALETTE[Math.floor(frame / 10) % TEXT_PALETTE.length];
     const lines = captionLines();
