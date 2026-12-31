@@ -15,15 +15,15 @@ import (
 )
 
 const (
-	maxVoiceDuration = 120.0
-	maxVoiceBytes    = 4 << 20 // 4 МиБ: с запасом на 2 минуты 128 кбит/с MP4/AAC или WebM/Opus
+	maxVoiceDuration = 60.0
+	maxVoiceBytes    = 4 << 20 // 4 МиБ: с запасом на минуту 256 кбит/с MP4/AAC или WebM/Opus
 	voiceIDLen       = 16
 )
 
 // Voice — метаданные голосового сообщения. Сам файл лежит в VoiceStore.
 type Voice struct {
 	ID       string  `json:"id"`
-	Duration float64 `json:"duration"` // длительность в секундах (не больше 120)
+	Duration float64 `json:"duration"` // длительность в секундах (не больше 60)
 	Size     int64   `json:"size,omitempty"`
 	Mime     string  `json:"mime,omitempty"`
 }

@@ -618,6 +618,8 @@
   const modFireworks = document.getElementById('modFireworks');
   const modCountdown = document.getElementById('modCountdown');
   const soundEnabledEl = document.getElementById('soundEnabled');
+  const micRow = document.getElementById('micRow');
+  const micDeviceSelect = document.getElementById('micDevice');
   const fsBtn = document.getElementById('fsBtn');
   const updateNotice = document.getElementById('updateNotice');
   const updateNowBtn = document.getElementById('updateNow');
@@ -639,6 +641,7 @@
   const LS_POS = 'nytree_chat_pos';
   const LS_HEIGHT = 'nytree_chat_height';
   const LS_SOUND = 'nytree_sound';
+  const LS_MIC = 'nytree_mic_device';
   const MIN_CHAT_HEIGHT = 160;
   const MAX_CHAT_HEIGHT_MARGIN = 24;
 
@@ -1041,11 +1044,21 @@
           }
         }
         const copy = arrayBuffer.slice(0);
-        decodeAudioCtx.decodeAudioData(
-          copy,
-          (buffer) => resolve(buffer),
-          (err) => reject(err || new Error('decode failed')),
-        );
+        let settled = false;
+        const ok = (buffer) => {
+          if (settled) return;
+          settled = true;
+          resolve(buffer);
+        };
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err || new Error('decode failed'));
+        };
+        const p = decodeAudioCtx.decodeAudioData(copy, ok, fail);
+        // В новых браузерах decodeAudioData возвращает Promise, который тоже
+        // отклоняется при ошибке — гасим его, чтобы не было unhandled rejection.
+        if (p && typeof p.then === 'function') p.then(ok, fail);
       } catch (err) {
         reject(err);
       }
@@ -1684,7 +1697,10 @@
   modBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     modPanel.hidden = !modPanel.hidden;
-    if (!modPanel.hidden) syncModPanel();
+    if (!modPanel.hidden) {
+      syncModPanel();
+      refreshMicDevices();
+    }
   });
   modFireworks.addEventListener('change', () => sendSettings({ fireworks: modFireworks.checked }));
   modCountdown.addEventListener('change', () => sendSettings({ countdown: modCountdown.checked }));
@@ -1880,7 +1896,8 @@
 
   // ---------- Голосовые сообщения ----------
 
-  const MAX_VOICE_SEC = 120;
+  const MAX_VOICE_SEC = 60;
+  const VOICE_BITRATE = 256000;
   const voice = {
     mode: null, // null | 'recording' | 'preview'
     starting: false,
@@ -1904,12 +1921,16 @@
 
   function pickVoiceMime() {
     if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    // Safari/iOS — MP4/AAC; Chrome/Firefox — WebM/Opus. Обычный audio/mp4
+    // в Chrome пишет Opus в MP4 (плохо совместимо и бывает с багами), поэтому
+    // пробуем его только в самом конце.
     const candidates = [
       'audio/mp4;codecs=mp4a.40.2',
-      'audio/mp4',
+      'audio/mp4;codecs=mp4a',
       'audio/webm;codecs=opus',
       'audio/webm',
       'audio/ogg;codecs=opus',
+      'audio/mp4',
     ];
     for (const m of candidates) {
       try {
@@ -1917,6 +1938,100 @@
       } catch { /* ignore */ }
     }
     return '';
+  }
+
+  function selectedMicDevice() {
+    try {
+      return (localStorage.getItem(LS_MIC) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  let micDevicesSeq = 0;
+  async function refreshMicDevices() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      micRow.hidden = true;
+      return;
+    }
+    const seq = ++micDevicesSeq;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (seq !== micDevicesSeq) return;
+      const seen = new Set();
+      const inputs = [];
+      for (const d of devices) {
+        if (d.kind !== 'audioinput' || !d.deviceId || seen.has(d.deviceId)) continue;
+        seen.add(d.deviceId);
+        inputs.push(d);
+      }
+      if (inputs.length <= 1) {
+        micRow.hidden = true;
+        micDeviceSelect.textContent = '';
+        return;
+      }
+      const saved = selectedMicDevice();
+      micDeviceSelect.textContent = '';
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = 'По умолчанию';
+      micDeviceSelect.append(def);
+      let foundSaved = !saved;
+      inputs.forEach((d, i) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = (d.label || '').trim() || `Микрофон ${i + 1}`;
+        if (d.deviceId === saved) foundSaved = true;
+        micDeviceSelect.append(opt);
+      });
+      if (saved && !foundSaved) {
+        try { localStorage.removeItem(LS_MIC); } catch { /* ignore */ }
+      }
+      micDeviceSelect.value = saved && foundSaved ? saved : '';
+      micRow.hidden = false;
+    } catch {
+      if (seq === micDevicesSeq) micRow.hidden = true;
+    }
+  }
+
+  micDeviceSelect.addEventListener('change', () => {
+    try {
+      if (micDeviceSelect.value) localStorage.setItem(LS_MIC, micDeviceSelect.value);
+      else localStorage.removeItem(LS_MIC);
+    } catch { /* ignore */ }
+  });
+
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+    navigator.mediaDevices.addEventListener('devicechange', refreshMicDevices);
+  }
+  refreshMicDevices();
+
+  function micAudioConstraints(selected) {
+    const audio = {
+      // Просим браузер не портить звук агрессивной обработкой (это лишь
+      // пожелание; если устройство не умеет — браузер сам решит).
+      echoCancellation: { ideal: false },
+      noiseSuppression: { ideal: false },
+      autoGainControl: { ideal: false },
+    };
+    if (selected) audio.deviceId = { exact: selected };
+    return audio;
+  }
+
+  async function getMicStream() {
+    const selected = selectedMicDevice();
+    const audio = micAudioConstraints(selected);
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio });
+    } catch (err) {
+      // Устройство могли отключить — переключаемся на микрофон по умолчанию.
+      if (selected && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError')) {
+        try { localStorage.removeItem(LS_MIC); } catch { /* ignore */ }
+        refreshMicDevices();
+        return await navigator.mediaDevices.getUserMedia({ audio: micAudioConstraints('') });
+      }
+      throw err;
+    }
   }
 
   function stopVoiceStream() {
@@ -2154,7 +2269,7 @@
     });
     voice.player = player;
     voicePlayerHost.append(player.el);
-    voiceStatus.textContent = voice.limitReached ? 'Лимит 2:00 — запись остановлена' : 'Готово к отправке';
+    voiceStatus.textContent = voice.limitReached ? `Лимит ${fmtVoiceClock(MAX_VOICE_SEC)} — запись остановлена` : 'Готово к отправке';
     voiceTime.textContent = fmtVoiceClock(voice.duration);
     updateVoiceButtons();
   }
@@ -2172,15 +2287,10 @@
     ensureLevelContext();
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: { ideal: 1 },
-          sampleRate: { ideal: 48000 },
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      // Не навязываем sampleRate/channelCount: некоторые устройства и драйверы
+      // плохо переваривают ресемплинг (вплоть до тишины после старта).
+      // Битрейт задаёт MediaRecorder, а частоту браузер берёт native/48k сам.
+      stream = await getMicStream();
     } catch (err) {
       voice.starting = false;
       updateVoiceButtons();
@@ -2190,13 +2300,14 @@
       return;
     }
     voice.starting = false;
+    refreshMicDevices();
     try {
       const mime = pickVoiceMime();
       let rec;
       try {
         rec = mime
-          ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 128000 })
-          : new MediaRecorder(stream, { audioBitsPerSecond: 128000 });
+          ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: VOICE_BITRATE })
+          : new MediaRecorder(stream, { audioBitsPerSecond: VOICE_BITRATE });
       } catch {
         rec = new MediaRecorder(stream);
       }
@@ -2268,7 +2379,7 @@
       errorEl.textContent = '';
     } catch (err) {
       voice.uploading = false;
-      voiceStatus.textContent = voice.limitReached ? 'Лимит 2:00 — запись остановлена' : 'Готово к отправке';
+      voiceStatus.textContent = voice.limitReached ? `Лимит ${fmtVoiceClock(MAX_VOICE_SEC)} — запись остановлена` : 'Готово к отправке';
       updateVoiceButtons();
       errorEl.textContent = 'Не удалось отправить голосовое: ' + (err && err.message ? err.message : 'ошибка');
     }
