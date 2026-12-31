@@ -75,8 +75,43 @@
   let gridBold = new Uint8Array(cols * rows);
 
   let tree = null;
-  const layout = { top: 0, treeX: 0, textY: 0, countdownY: -1 };
+  const layout = { top: 0, treeX: 0, textTop: 0, countdownY: -1 };
   let frame = 0;
+
+  // Литеральные \n в тексте превращаем в переносы строк, а \\n — в буквальный \n.
+  function decodeNewlines(s) {
+    s = String(s ?? '');
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '\\' && i + 1 < s.length) {
+        const nx = s[i + 1];
+        if (nx === 'n') {
+          out += '\n';
+          i++;
+          continue;
+        }
+        if (nx === '\\') {
+          out += '\\';
+          i++;
+          continue;
+        }
+      }
+      out += ch;
+    }
+    return out;
+  }
+
+  const MAX_CAPTION_LINES = 8;
+
+  function captionLines() {
+    const all = decodeNewlines(vis.text || '').split('\n');
+    const maxRows = Math.max(1, Math.min(MAX_CAPTION_LINES, rows - 8 - (vis.countdown ? 1 : 0)));
+    if (all.length > maxRows) {
+      all.length = maxRows;
+    }
+    return all.length ? all : [''];
+  }
 
   function mulberry32(seed) {
     let a = seed >>> 0;
@@ -93,7 +128,7 @@
   }
 
   function extraRows() {
-    return vis.countdown ? 3 : 2; // пустая строка, текст (+ отсчёт)
+    return 1 + captionLines().length + (vis.countdown ? 1 : 0); // пустая строка, строки текста (+ отсчёт)
   }
 
   function fitsHeight(h) {
@@ -344,13 +379,15 @@
     offX = Math.floor((vw - cols * cellW) / 2);
     offY = Math.floor((vh - rows * cellH) / 2);
 
+    const lines = captionLines();
     const h = fitHeight();
     tree = genTree(vis, h);
     const treeRows = 1 + tree.h + trunkRows(tree.h);
     layout.countdownY = vis.countdown ? rows - 1 : -1;
-    layout.textY = vis.countdown ? rows - 2 : rows - 1;
+    const textBottom = vis.countdown ? rows - 2 : rows - 1;
+    layout.textTop = textBottom - (lines.length - 1);
     // На высоких экранах (телефон) центрируем ёлку в свободном месте над подписями.
-    layout.top = Math.max(0, Math.floor((layout.textY - 1 - treeRows) / 2));
+    layout.top = Math.max(0, Math.floor((layout.textTop - 1 - treeRows) / 2));
     layout.treeX = Math.floor((cols - tree.w) / 2);
 
     resetGrid();
@@ -494,7 +531,10 @@
     drawSnow();
 
     const textColor = TEXT_PALETTE[Math.floor(frame / 10) % TEXT_PALETTE.length];
-    drawCentered(vis.text || '', layout.textY, textColor, true);
+    const lines = captionLines();
+    for (let i = 0; i < lines.length; i++) {
+      drawCentered(lines[i], layout.textTop + i, textColor, true);
+    }
     if (layout.countdownY >= 0) {
       const cdColor = COUNTDOWN_PALETTE[Math.floor(frame / 10) % COUNTDOWN_PALETTE.length];
       drawCentered(countdownText(new Date()), layout.countdownY, cdColor, true);
@@ -555,11 +595,15 @@
   // =====================================================================
 
   const chatEl = document.getElementById('chat');
+  const chatResizeEl = document.getElementById('chatResize');
   const onlineEl = document.getElementById('online');
+  const totalEl = document.getElementById('total');
   const messagesEl = document.getElementById('messages');
+  const loadEarlierBtn = document.getElementById('loadEarlier');
   const nameInput = document.getElementById('nameInput');
   const msgInput = document.getElementById('msgInput');
   const chatForm = document.getElementById('chatForm');
+  const micBtn = document.getElementById('micBtn');
   const errorEl = document.getElementById('error');
   const collapseBtn = document.getElementById('collapseBtn');
   const headerEl = document.getElementById('dragHandle');
@@ -568,22 +612,70 @@
   const wakeEl = document.getElementById('wake');
   const modBtn = document.getElementById('modBtn');
   const modPanel = document.getElementById('modPanel');
+  const modSection = document.getElementById('modSection');
   const modTitle = document.getElementById('modTitle');
   const modText = document.getElementById('modText');
   const modFireworks = document.getElementById('modFireworks');
   const modCountdown = document.getElementById('modCountdown');
+  const soundEnabledEl = document.getElementById('soundEnabled');
+  const fsBtn = document.getElementById('fsBtn');
+  const updateNotice = document.getElementById('updateNotice');
+  const updateNowBtn = document.getElementById('updateNow');
+  const voicePanel = document.getElementById('voicePanel');
+  const voiceDot = document.getElementById('voiceDot');
+  const voiceStatus = document.getElementById('voiceStatus');
+  const voiceLevel = document.getElementById('voiceLevel');
+  const voiceLevelFill = document.getElementById('voiceLevelFill');
+  const voiceTime = document.getElementById('voiceTime');
+  const voicePlayerHost = document.getElementById('voicePlayerHost');
+  const voiceStopBtn = document.getElementById('voiceStop');
+  const voiceCancelRecBtn = document.getElementById('voiceCancelRec');
+  const voiceDeleteBtn = document.getElementById('voiceDelete');
+  const voiceRedoBtn = document.getElementById('voiceRedo');
+  const voiceSendBtn = document.getElementById('voiceSend');
 
   const LS_NAME = 'nytree_name';
   const LS_COLLAPSED = 'nytree_chat_collapsed';
+  const LS_POS = 'nytree_chat_pos';
+  const LS_HEIGHT = 'nytree_chat_height';
+  const LS_SOUND = 'nytree_sound';
+  const MIN_CHAT_HEIGHT = 160;
+  const MAX_CHAT_HEIGHT_MARGIN = 24;
+
+  let customChatHeight = 0;
+  try {
+    const savedH = Math.round(Number(localStorage.getItem(LS_HEIGHT)));
+    if (Number.isFinite(savedH) && savedH >= MIN_CHAT_HEIGHT) customChatHeight = savedH;
+  } catch { /* ignore */ }
+
+  function applyChatHeight() {
+    if (chatEl.classList.contains('collapsed') || !customChatHeight) {
+      chatEl.style.height = '';
+      return;
+    }
+    const maxH = Math.max(MIN_CHAT_HEIGHT, window.innerHeight - MAX_CHAT_HEIGHT_MARGIN);
+    const h = Math.max(MIN_CHAT_HEIGHT, Math.min(customChatHeight, maxH));
+    chatEl.style.height = h + 'px';
+  }
+
+  function saveChatHeight() {
+    if (!customChatHeight) return;
+    try { localStorage.setItem(LS_HEIGHT, String(Math.round(customChatHeight))); } catch { /* ignore */ }
+  }
 
   const urlParams = new URLSearchParams(location.search);
   const modKey = urlParams.get('mod') || urlParams.get('key') || '';
 
   let ws = null;
+  let myClientId = '';
   let myName = '';
   let unreadCount = 0;
   let reconnectTimer = null;
   let isModerator = false;
+  let totalMessages = 0;
+  let oldestId = '';
+  let hasMoreHistory = false;
+  let historyPending = false;
 
   // ---------- Мигание заголовка при новых сообщениях в неактивной вкладке ----------
 
@@ -698,10 +790,83 @@
     }
   });
 
+  // ---------- Звук уведомлений (только когда вкладка неактивна) ----------
+
+  let soundEnabled = localStorage.getItem(LS_SOUND) !== '0';
+  let audioCtx = null;
+
+  function syncSoundCheckbox() {
+    soundEnabledEl.checked = soundEnabled;
+  }
+  syncSoundCheckbox();
+
+  function ensureAudio() {
+    if (!soundEnabled) return null;
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+      }
+      if (audioCtx.state === 'suspended') {
+        const p = audioCtx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+      return audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  function unlockAudio() {
+    if (soundEnabled) ensureAudio();
+  }
+  document.addEventListener('pointerdown', unlockAudio, { passive: true });
+  document.addEventListener('keydown', unlockAudio);
+
+  function playNotificationSound() {
+    if (!soundEnabled) return;
+    const ac = ensureAudio();
+    if (!ac) return;
+    try {
+      const now = ac.currentTime + 0.01;
+      const notes = [
+        { f: 880, at: 0, dur: 0.14 },
+        { f: 1320, at: 0.11, dur: 0.22 },
+      ];
+      for (const n of notes) {
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.f, now + n.at);
+        gain.gain.setValueAtTime(0.0001, now + n.at);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + n.at + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + n.at + n.dur);
+        osc.connect(gain).connect(ac.destination);
+        osc.start(now + n.at);
+        osc.stop(now + n.at + n.dur + 0.02);
+      }
+    } catch { /* ignore */ }
+  }
+
+  soundEnabledEl.addEventListener('change', () => {
+    soundEnabled = soundEnabledEl.checked;
+    localStorage.setItem(LS_SOUND, soundEnabled ? '1' : '0');
+    if (soundEnabled) unlockAudio();
+  });
+
   function setOnline(n) {
     if (n > 0) onlineEl.textContent = `в сети: ${n}`;
     else onlineEl.textContent = 'подключение…';
   }
+
+  // Счётчик всех сообщений в шапке чата.
+  function setTotal(n) {
+    totalMessages = Math.max(0, Math.floor(Number(n) || 0));
+    totalEl.textContent = String(totalMessages);
+    totalEl.title = `Всего сообщений: ${totalMessages}`;
+  }
+  setTotal(0);
 
   // Счётчик новых сообщений в заголовке свёрнутого чата.
   function updateUnread() {
@@ -816,11 +981,343 @@
   messagesEl.addEventListener('scroll', hideTzTip);
   window.addEventListener('resize', hideTzTip);
 
-  function addMessage(m, scroll = true) {
-    // Убираем заглушку «Пока тихо…», как только появилось настоящее сообщение.
-    const hint = messagesEl.querySelector('.msg.system');
-    if (hint) hint.remove();
+  function fmtVoiceClock(sec) {
+    let s = Math.floor(Number(sec) || 0);
+    if (!Number.isFinite(s) || s < 0) s = 0;
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  }
 
+  const WAVE_BARS = 48;
+  let decodeAudioCtx = null;
+
+  function computeWaveformPeaks(buffer) {
+    const bars = WAVE_BARS;
+    const peaks = new Float32Array(bars);
+    const len = buffer.length;
+    if (!len) return peaks;
+    const channels = [];
+    const chCount = Math.min(buffer.numberOfChannels || 1, 2);
+    for (let c = 0; c < chCount; c++) channels.push(buffer.getChannelData(c));
+    for (let i = 0; i < bars; i++) {
+      const start = Math.floor((i / bars) * len);
+      const end = Math.max(start + 1, Math.min(len, Math.floor(((i + 1) / bars) * len)));
+      const step = Math.max(1, Math.floor((end - start) / 256));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j += step) {
+        for (const ch of channels) {
+          const v = ch[j] || 0;
+          sum += v * v;
+          count++;
+        }
+      }
+      peaks[i] = count ? Math.sqrt(sum / count) : 0;
+    }
+    let max = 0;
+    for (let i = 0; i < bars; i++) if (peaks[i] > max) max = peaks[i];
+    if (max > 1e-6) {
+      for (let i = 0; i < bars; i++) {
+        peaks[i] = Math.sqrt(Math.max(0, Math.min(1, peaks[i] / max)));
+      }
+    } else {
+      peaks.fill(0);
+    }
+    return peaks;
+  }
+
+  function decodeAudioPeaks(arrayBuffer) {
+    return new Promise((resolve, reject) => {
+      try {
+        if (!decodeAudioCtx) {
+          const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (OAC) decodeAudioCtx = new OAC(1, 1, 44100);
+          else if (AC) decodeAudioCtx = new AC();
+          else {
+            reject(new Error('no audio context'));
+            return;
+          }
+        }
+        const copy = arrayBuffer.slice(0);
+        decodeAudioCtx.decodeAudioData(
+          copy,
+          (buffer) => resolve(computeWaveformPeaks(buffer)),
+          (err) => reject(err || new Error('decode failed')),
+        );
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function loadVoiceWaveformFromBlob(player, blob) {
+    if (!player || !blob || !blob.size || typeof blob.arrayBuffer !== 'function') return;
+    blob.arrayBuffer()
+      .then((buf) => decodeAudioPeaks(buf))
+      .then((peaks) => {
+        if (!player.destroyed) player.ctrl.setPeaks(peaks);
+      })
+      .catch(() => {});
+  }
+
+  function loadVoiceWaveformFromUrl(player, url) {
+    if (!player || typeof fetch !== 'function') return;
+    fetch(url, { cache: 'force-cache' })
+      .then((r) => {
+        if (!r.ok) throw new Error('http');
+        return r.arrayBuffer();
+      })
+      .then((buf) => decodeAudioPeaks(buf))
+      .then((peaks) => {
+        if (!player.destroyed) player.ctrl.setPeaks(peaks);
+      })
+      .catch(() => {});
+  }
+
+  function setupVoicePlayer(audio, play, wave, canvas, durEl, knownDuration) {
+    let duration = Number.isFinite(knownDuration) && knownDuration > 0 ? knownDuration : 0;
+    let dragging = false;
+    let peaks = null;
+    let destroyed = false;
+    let rafId = 0;
+    const getDur = () => {
+      if (duration > 0) return duration;
+      if (Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+      return 0;
+    };
+    const drawWave = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(rect.width * dpr));
+      const h = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const cctx = canvas.getContext('2d');
+      if (!cctx) return;
+      cctx.clearRect(0, 0, w, h);
+      const bars = peaks ? peaks.length : WAVE_BARS;
+      const d = getDur();
+      const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const prog = d > 0 ? Math.max(0, Math.min(1, cur / d)) : 0;
+      const gap = Math.max(1 * dpr, (w / bars) * 0.28);
+      const barW = Math.max(1 * dpr, (w - gap * (bars - 1)) / bars);
+      const minH = Math.max(2 * dpr, h * 0.12);
+      const maxH = h - 2 * dpr;
+      for (let i = 0; i < bars; i++) {
+        let amp = 0.24;
+        if (peaks) amp = Math.max(0.06, Math.min(1, peaks[i]));
+        const bh = Math.max(minH, amp * maxH);
+        const x = i * (barW + gap);
+        const y = (h - bh) / 2;
+        cctx.fillStyle = (i + 0.5) / bars <= prog ? '#7bd88f' : 'rgba(255,255,255,0.30)';
+        if (cctx.roundRect) {
+          cctx.beginPath();
+          cctx.roundRect(x, y, barW, bh, Math.min(barW / 2, 2 * dpr));
+          cctx.fill();
+        } else {
+          cctx.fillRect(x, y, barW, bh);
+        }
+      }
+    };
+    const render = () => {
+      const d = getDur();
+      const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const ratio = d > 0 ? Math.max(0, Math.min(1, cur / d)) : 0;
+      durEl.textContent = `${fmtVoiceClock(cur)} / ${fmtVoiceClock(d)}`;
+      wave.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+      wave.setAttribute('aria-valuetext', `${fmtVoiceClock(cur)} из ${fmtVoiceClock(d)}`);
+      drawWave();
+    };
+    const loop = () => {
+      if (destroyed || audio.paused) {
+        rafId = 0;
+        return;
+      }
+      render();
+      rafId = requestAnimationFrame(loop);
+    };
+    const startLoop = () => {
+      if (!destroyed && !rafId) rafId = requestAnimationFrame(loop);
+    };
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+    const onMeta = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) duration = audio.duration;
+      render();
+    };
+    const onPlay = () => {
+      play.textContent = '⏸';
+      play.title = 'Пауза';
+      play.setAttribute('aria-label', 'Пауза');
+      render();
+      startLoop();
+    };
+    const onPause = () => {
+      play.textContent = '▶';
+      play.title = 'Прослушать';
+      play.setAttribute('aria-label', 'Прослушать');
+      render();
+      stopLoop();
+    };
+    const onEnded = () => {
+      play.textContent = '▶';
+      play.title = 'Прослушать';
+      play.setAttribute('aria-label', 'Прослушать');
+      stopLoop();
+      render();
+    };
+    audio.addEventListener('loadedmetadata', onMeta);
+    audio.addEventListener('durationchange', onMeta);
+    audio.addEventListener('timeupdate', render);
+    audio.addEventListener('play', onPlay);
+    audio.addEventListener('pause', onPause);
+    audio.addEventListener('ended', onEnded);
+    play.addEventListener('click', () => {
+      if (audio.paused) {
+        const p = audio.play();
+        if (p && p.catch) p.catch(() => {});
+      } else {
+        audio.pause();
+      }
+    });
+    const seekFromClientX = (clientX) => {
+      const rect = wave.getBoundingClientRect();
+      const d = getDur();
+      if (!d || rect.width <= 0) return;
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      audio.currentTime = frac * d;
+      render();
+    };
+    wave.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      dragging = true;
+      try { wave.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      seekFromClientX(e.clientX);
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    wave.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      seekFromClientX(e.clientX);
+    });
+    const endSeek = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      try {
+        if (e && e.pointerId !== undefined) wave.releasePointerCapture(e.pointerId);
+      } catch { /* ignore */ }
+      render();
+    };
+    wave.addEventListener('pointerup', endSeek);
+    wave.addEventListener('pointercancel', endSeek);
+    wave.addEventListener('keydown', (e) => {
+      const d = getDur();
+      if (!d) return;
+      let changed = true;
+      const step = Math.max(0.5, d * 0.05);
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+        audio.currentTime = Math.min(d, audio.currentTime + step);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+        audio.currentTime = Math.max(0, audio.currentTime - step);
+      } else if (e.key === 'Home') {
+        audio.currentTime = 0;
+      } else if (e.key === 'End') {
+        audio.currentTime = Math.max(0, d - 0.05);
+      } else {
+        changed = false;
+      }
+      if (changed) {
+        e.preventDefault();
+        render();
+      }
+    });
+    let ro = null;
+    const onResize = () => drawWave();
+    if (window.ResizeObserver) {
+      ro = new ResizeObserver(onResize);
+      ro.observe(wave);
+    } else {
+      window.addEventListener('resize', onResize);
+    }
+    requestAnimationFrame(() => { if (!destroyed) render(); });
+    render();
+    return {
+      getDuration: getDur,
+      setPeaks(p) {
+        peaks = p;
+        drawWave();
+      },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        stopLoop();
+        audio.pause();
+        audio.removeEventListener('loadedmetadata', onMeta);
+        audio.removeEventListener('durationchange', onMeta);
+        audio.removeEventListener('timeupdate', render);
+        audio.removeEventListener('play', onPlay);
+        audio.removeEventListener('pause', onPause);
+        audio.removeEventListener('ended', onEnded);
+        audio.removeAttribute('src');
+        try { audio.load(); } catch { /* ignore */ }
+        if (ro) ro.disconnect();
+        else window.removeEventListener('resize', onResize);
+      },
+    };
+  }
+
+  function createVoicePlayer(src, knownDuration) {
+    const el = document.createElement('div');
+    el.className = 'voice-player';
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.className = 'voice-play';
+    play.textContent = '▶';
+    play.title = 'Прослушать';
+    play.setAttribute('aria-label', 'Прослушать');
+    const wave = document.createElement('div');
+    wave.className = 'voice-wave';
+    wave.tabIndex = 0;
+    wave.setAttribute('role', 'slider');
+    wave.setAttribute('aria-label', 'Позиция воспроизведения');
+    wave.setAttribute('aria-valuemin', '0');
+    wave.setAttribute('aria-valuemax', '100');
+    wave.setAttribute('aria-valuenow', '0');
+    const canvas = document.createElement('canvas');
+    canvas.className = 'voice-wave-canvas';
+    wave.append(canvas);
+    const durEl = document.createElement('span');
+    durEl.className = 'voice-dur';
+    const audio = document.createElement('audio');
+    audio.preload = 'metadata';
+    audio.src = src;
+    audio.hidden = true;
+    el.append(play, wave, durEl, audio);
+    const ctrl = setupVoicePlayer(audio, play, wave, canvas, durEl, knownDuration);
+    const player = {
+      el,
+      audio,
+      ctrl,
+      destroyed: false,
+      destroy() {
+        if (player.destroyed) return;
+        player.destroyed = true;
+        ctrl.destroy();
+      },
+    };
+    return player;
+  }
+
+  function buildMessageEl(m) {
     const item = document.createElement('div');
     item.className = 'msg';
     item.dataset.id = m.id || '';
@@ -892,27 +1389,86 @@
       head.append(del);
     }
 
-    const text = document.createElement('div');
-    text.className = 'msg-text';
-    text.textContent = m.text;
+    item.append(head);
 
-    item.append(head, text);
-    messagesEl.append(item);
+    const txt = decodeNewlines(m.text || '');
+    if (txt) {
+      const text = document.createElement('div');
+      text.className = 'msg-text';
+      text.textContent = txt;
+      item.append(text);
+    }
+
+    if (m.voice && m.voice.id) {
+      const voiceSrc = `/api/voice/${encodeURIComponent(m.voice.id)}`;
+      const vp = createVoicePlayer(voiceSrc, m.voice.duration);
+      const voiceWrap = document.createElement('div');
+      voiceWrap.className = 'msg-voice';
+      voiceWrap.append(vp.el);
+      item.append(voiceWrap);
+      item._voicePlayer = vp;
+      loadVoiceWaveformFromUrl(vp, voiceSrc);
+    }
+
+    return item;
+  }
+
+  function addMessage(m, scroll = true) {
+    // Убираем заглушку «Пока тихо…», как только появилось настоящее сообщение.
+    const hint = messagesEl.querySelector('.msg.system');
+    if (hint) hint.remove();
+    messagesEl.append(buildMessageEl(m));
     if (scroll) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  function updateLoadEarlier() {
+    loadEarlierBtn.hidden = !hasMoreHistory || !oldestId;
+    loadEarlierBtn.disabled = historyPending;
+    loadEarlierBtn.textContent = historyPending ? 'Загрузка…' : 'Показать более ранние';
+  }
+
+  function prependHistory(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    const hint = messagesEl.querySelector('.msg.system');
+    if (hint) hint.remove();
+    const prevHeight = messagesEl.scrollHeight;
+    const prevTop = messagesEl.scrollTop;
+    const firstId = list[0] && list[0].id ? list[0].id : oldestId;
+    const frag = document.createDocumentFragment();
+    for (const m of list) frag.append(buildMessageEl(m));
+    messagesEl.insertBefore(frag, messagesEl.firstChild);
+    if (firstId) oldestId = firstId;
+    // Сохраняем позицию чтения: новые старые сообщения не должны «дёргать» ленту.
+    messagesEl.scrollTop = prevTop + (messagesEl.scrollHeight - prevHeight);
+  }
+
+  function firstMessageId() {
+    const el = messagesEl.querySelector('.msg[data-id]');
+    return el && el.dataset.id ? el.dataset.id : '';
+  }
+
   function removeMessageById(id) {
-    if (!id) return;
+    if (!id) return false;
     let removed = false;
     for (const el of Array.from(messagesEl.querySelectorAll('.msg'))) {
       if (el.dataset.id === id) {
+        if (el._voicePlayer) {
+          try { el._voicePlayer.destroy(); } catch { /* ignore */ }
+        }
         el.remove();
         removed = true;
       }
     }
-    if (removed && !messagesEl.querySelector('.msg')) {
-      addSystem('Пока тихо — напишите первое сообщение!');
+    if (removed) {
+      if (!messagesEl.querySelector('.msg')) {
+        addSystem('Пока тихо — напишите первое сообщение!');
+      }
+      if (oldestId === id) {
+        oldestId = firstMessageId();
+        updateLoadEarlier();
+      }
     }
+    return removed;
   }
 
   function addSystem(text) {
@@ -931,13 +1487,14 @@
     return false;
   }
 
-  // ---------- Настройки ёлки (панель модератора) ----------
+  // ---------- Настройки: панель модератора и настройки чата для всех ----------
 
   function syncModPanel() {
     modFireworks.checked = !!vis.fireworks;
     modCountdown.checked = !!vis.countdown;
     if (document.activeElement !== modTitle) modTitle.value = vis.title || '';
     if (document.activeElement !== modText) modText.value = vis.text || '';
+    soundEnabledEl.checked = soundEnabled;
   }
 
   function applyVisualConfig(cfg) {
@@ -981,19 +1538,36 @@
   function handleServer(msg) {
     switch (msg.type) {
       case 'init': {
+        checkServerVersion(msg.version);
+        myClientId = msg.clientId || '';
         myName = msg.name || '';
         isModerator = !!msg.moderator;
-        modBtn.hidden = !isModerator;
-        if (!isModerator) modPanel.hidden = true;
+        modSection.hidden = !isModerator;
         if (msg.config) applyVisualConfig(msg.config);
-        const saved = (localStorage.getItem(LS_NAME) || '').trim();
+        let saved = (localStorage.getItem(LS_NAME) || '').trim();
+        if (!saved && myName) {
+          // Запоминаем и случайно выданное имя, чтобы оно не менялось при перезагрузке.
+          saved = myName;
+          localStorage.setItem(LS_NAME, myName);
+        }
         nameInput.value = saved || myName;
         if (saved && saved !== myName) send({ type: 'name', name: saved });
         unreadCount = 0;
         updateUnread();
+        for (const el of Array.from(messagesEl.querySelectorAll('.msg'))) {
+          if (el._voicePlayer) {
+            try { el._voicePlayer.destroy(); } catch { /* ignore */ }
+          }
+        }
         messagesEl.textContent = '';
-        (msg.history || []).forEach((m) => addMessage(m, false));
-        if (!msg.history || !msg.history.length) addSystem('Пока тихо — напишите первое сообщение!');
+        const history = Array.isArray(msg.history) ? msg.history : [];
+        oldestId = history.length && history[0].id ? history[0].id : '';
+        hasMoreHistory = !!msg.hasMore && !!oldestId;
+        historyPending = false;
+        setTotal(typeof msg.total === 'number' ? msg.total : history.length);
+        history.forEach((m) => addMessage(m, false));
+        if (!history.length) addSystem('Пока тихо — напишите первое сообщение!');
+        updateLoadEarlier();
         messagesEl.scrollTop = messagesEl.scrollHeight;
         setOnline(msg.online || 0);
         break;
@@ -1001,23 +1575,41 @@
       case 'presence':
         setOnline(msg.online || 0);
         break;
+      case 'history':
+        historyPending = false;
+        if (Array.isArray(msg.messages) && msg.messages.length) {
+          prependHistory(msg.messages);
+        }
+        if (typeof msg.total === 'number') setTotal(msg.total);
+        hasMoreHistory = !!msg.hasMore && !!(msg.messages && msg.messages.length);
+        updateLoadEarlier();
+        break;
       case 'chat':
         if (msg.message) {
+          const own = !!(msg.clientId && myClientId && msg.clientId === myClientId);
           addMessage(msg.message);
-          if (chatEl.classList.contains('collapsed')) {
-            unreadCount++;
-            updateUnread();
-          }
-          if (document.hidden) {
-            hiddenUnread++;
-            startTitleBlink();
-            renderBlinkTitle();
+          if (typeof msg.total === 'number') setTotal(msg.total);
+          else setTotal(totalMessages + 1);
+          if (!own) {
+            if (chatEl.classList.contains('collapsed')) {
+              unreadCount++;
+              updateUnread();
+            }
+            if (document.hidden) {
+              hiddenUnread++;
+              startTitleBlink();
+              renderBlinkTitle();
+              playNotificationSound();
+            }
           }
         }
         break;
-      case 'delete':
-        removeMessageById(msg.id);
+      case 'delete': {
+        const removed = removeMessageById(msg.id);
+        if (typeof msg.total === 'number') setTotal(msg.total);
+        else if (removed) setTotal(totalMessages - 1);
         break;
+      }
       case 'settings':
         if (msg.config) applyVisualConfig(msg.config);
         break;
@@ -1028,6 +1620,9 @@
         break;
       case 'error':
         errorEl.textContent = msg.error || 'Ошибка';
+        if (msg.code === 'voice_not_found') {
+          resetVoice();
+        }
         break;
     }
   }
@@ -1086,6 +1681,17 @@
     }
   });
 
+  loadEarlierBtn.addEventListener('click', () => {
+    if (historyPending || !oldestId) return;
+    historyPending = true;
+    updateLoadEarlier();
+    if (!send({ type: 'history', before: oldestId })) {
+      historyPending = false;
+      updateLoadEarlier();
+      errorEl.textContent = 'Нет соединения с сервером…';
+    }
+  });
+
   chatForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const text = msgInput.value.trim();
@@ -1098,11 +1704,506 @@
     };
     if (send(payload)) {
       msgInput.value = '';
+      syncMicButton();
       errorEl.textContent = '';
+      maybeReload();
     } else {
       errorEl.textContent = 'Нет соединения с сервером…';
     }
   });
+
+  function syncMicButton() {
+    micBtn.hidden = msgInput.value.trim() !== '';
+  }
+
+  msgInput.addEventListener('input', () => {
+    syncMicButton();
+    maybeReload();
+  });
+  syncMicButton();
+
+  // ---------- Голосовые сообщения ----------
+
+  const MAX_VOICE_SEC = 120;
+  const voice = {
+    mode: null, // null | 'recording' | 'preview'
+    starting: false,
+    recorder: null,
+    stream: null,
+    chunks: [],
+    startedAt: 0,
+    timer: null,
+    mime: '',
+    blob: null,
+    url: '',
+    duration: 0,
+    limitReached: false,
+    uploading: false,
+    player: null,
+  };
+
+  function voiceBusy() {
+    return voice.mode !== null || voice.starting;
+  }
+
+  function pickVoiceMime() {
+    if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const candidates = [
+      'audio/mp4;codecs=mp4a.40.2',
+      'audio/mp4',
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+    ];
+    for (const m of candidates) {
+      try {
+        if (MediaRecorder.isTypeSupported(m)) return m;
+      } catch { /* ignore */ }
+    }
+    return '';
+  }
+
+  function stopVoiceStream() {
+    if (voice.stream) {
+      for (const t of voice.stream.getTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+      }
+      voice.stream = null;
+    }
+  }
+
+  function clearVoiceTimer() {
+    if (voice.timer) {
+      clearInterval(voice.timer);
+      voice.timer = null;
+    }
+  }
+
+  function revokeVoiceUrl() {
+    if (voice.url) {
+      URL.revokeObjectURL(voice.url);
+      voice.url = '';
+    }
+  }
+
+  function destroyVoicePlayer() {
+    if (voice.player) {
+      try { voice.player.destroy(); } catch { /* ignore */ }
+      voice.player = null;
+    }
+    voicePlayerHost.textContent = '';
+  }
+
+  function updateVoiceButtons() {
+    const rec = voice.mode === 'recording';
+    const prev = voice.mode === 'preview';
+    voicePanel.hidden = !rec && !prev;
+    voiceDot.hidden = !rec;
+    voiceLevel.hidden = !rec;
+    if (!rec) resetVoiceLevel();
+    voiceStopBtn.hidden = !rec;
+    voiceCancelRecBtn.hidden = !rec;
+    voiceDeleteBtn.hidden = !prev;
+    voiceRedoBtn.hidden = !prev;
+    voiceSendBtn.hidden = !prev;
+    voiceSendBtn.disabled = !!voice.uploading;
+    voiceSendBtn.textContent = voice.uploading ? '…' : '➤';
+    micBtn.classList.toggle('recording', rec);
+    micBtn.disabled = voice.starting || prev || !!voice.uploading;
+    const title = rec ? 'Остановить запись' : 'Голосовое сообщение';
+    micBtn.title = title;
+    micBtn.setAttribute('aria-label', title);
+  }
+
+  // ---------- Индикатор уровня микрофона при записи ----------
+
+  let levelCtx = null;
+  let levelAnalyser = null;
+  let levelSource = null;
+  let levelRaf = 0;
+  let levelData = null;
+
+  function stopLevelNodes() {
+    if (levelRaf) {
+      cancelAnimationFrame(levelRaf);
+      levelRaf = 0;
+    }
+    if (levelSource) {
+      try { levelSource.disconnect(); } catch { /* ignore */ }
+      levelSource = null;
+    }
+    levelAnalyser = null;
+    levelData = null;
+    voiceLevelFill.style.width = '0%';
+    voiceLevelFill.classList.remove('loud', 'clip');
+  }
+
+  function resetVoiceLevel() {
+    stopLevelNodes();
+    if (levelCtx) {
+      try { levelCtx.close(); } catch { /* ignore */ }
+      levelCtx = null;
+    }
+  }
+
+  // Создаём/будим AudioContext синхронно в жесте пользователя (до запроса
+  // микрофона), чтобы на iOS Safari он не остался suspended после диалога.
+  function ensureLevelContext() {
+    try {
+      if (!levelCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC || typeof AC.prototype.createMediaStreamSource !== 'function') return null;
+        levelCtx = new AC();
+      }
+      if (levelCtx.state === 'suspended') {
+        const p = levelCtx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+      return levelCtx;
+    } catch {
+      levelCtx = null;
+      return null;
+    }
+  }
+
+  function startLevelMeter(stream) {
+    stopLevelNodes();
+    try {
+      const ctx = ensureLevelContext();
+      if (!ctx || !stream) return;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.55;
+      source.connect(analyser);
+      levelSource = source;
+      levelAnalyser = analyser;
+      levelData = new Uint8Array(analyser.fftSize);
+      const update = () => {
+        if (voice.mode !== 'recording' || !levelAnalyser || !levelData) {
+          levelRaf = 0;
+          return;
+        }
+        levelAnalyser.getByteTimeDomainData(levelData);
+        let sum = 0;
+        let peak = 0;
+        for (let i = 0; i < levelData.length; i++) {
+          const v = (levelData[i] - 128) / 128;
+          sum += v * v;
+          const a = Math.abs(v);
+          if (a > peak) peak = a;
+        }
+        const rms = Math.sqrt(sum / levelData.length);
+        let level = Math.sqrt(rms) * 1.9 + peak * 0.25;
+        if (level < 0.04) level = 0;
+        level = Math.max(0, Math.min(1, level));
+        voiceLevelFill.style.width = Math.round(level * 100) + '%';
+        voiceLevelFill.classList.toggle('loud', level >= 0.72 && level < 0.92);
+        voiceLevelFill.classList.toggle('clip', level >= 0.92);
+        levelRaf = requestAnimationFrame(update);
+      };
+      levelRaf = requestAnimationFrame(update);
+    } catch {
+      stopLevelNodes();
+    }
+  }
+
+  function clearVoiceResources() {
+    resetVoiceLevel();
+    clearVoiceTimer();
+    const rec = voice.recorder;
+    voice.recorder = null;
+    if (rec) {
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      rec.onerror = null;
+      try { if (rec.state !== 'inactive') rec.stop(); } catch { /* ignore */ }
+    }
+    stopVoiceStream();
+    destroyVoicePlayer();
+    revokeVoiceUrl();
+    voice.blob = null;
+    voice.chunks = [];
+    voice.duration = 0;
+    voice.mime = '';
+    voice.limitReached = false;
+    voice.uploading = false;
+    voice.startedAt = 0;
+  }
+
+  function resetVoice() {
+    clearVoiceResources();
+    voice.mode = null;
+    voice.starting = false;
+    voicePanel.hidden = true;
+    updateVoiceButtons();
+    maybeReload();
+  }
+
+  function updateRecordingTime() {
+    if (voice.mode !== 'recording') return;
+    const elapsed = Math.min(MAX_VOICE_SEC, Math.max(0, (Date.now() - voice.startedAt) / 1000));
+    if (elapsed >= MAX_VOICE_SEC) {
+      voiceTime.textContent = `${fmtVoiceClock(MAX_VOICE_SEC)} · лимит`;
+      if (!voice.limitReached) {
+        voice.limitReached = true;
+        stopRecording();
+      }
+      return;
+    }
+    const left = Math.max(0, MAX_VOICE_SEC - elapsed);
+    voiceTime.textContent = `${fmtVoiceClock(elapsed)} · осталось ${fmtVoiceClock(Math.ceil(left))}`;
+  }
+
+  function stopRecording() {
+    if (voice.mode !== 'recording') return;
+    clearVoiceTimer();
+    const rec = voice.recorder;
+    if (!rec || rec.state === 'inactive') return;
+    try {
+      rec.stop();
+    } catch {
+      resetVoice();
+    }
+  }
+
+  function finalizeRecording() {
+    resetVoiceLevel();
+    clearVoiceTimer();
+    stopVoiceStream();
+    const rec = voice.recorder;
+    voice.recorder = null;
+    if (rec) {
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      rec.onerror = null;
+    }
+    const type = voice.mime || (rec && rec.mimeType) || 'audio/webm';
+    const blob = new Blob(voice.chunks, { type });
+    voice.chunks = [];
+    if (!blob.size) {
+      resetVoice();
+      errorEl.textContent = 'Запись получилась пустой — попробуйте ещё раз.';
+      return;
+    }
+    const elapsed = Math.min(MAX_VOICE_SEC, Math.max(0, (Date.now() - voice.startedAt) / 1000));
+    voice.blob = blob;
+    voice.duration = elapsed || 0;
+    voice.url = URL.createObjectURL(blob);
+    voice.mode = 'preview';
+    destroyVoicePlayer();
+    voice.player = createVoicePlayer(voice.url, voice.duration);
+    voicePlayerHost.append(voice.player.el);
+    loadVoiceWaveformFromBlob(voice.player, blob);
+    const audio = voice.player.audio;
+    audio.addEventListener('loadedmetadata', () => {
+      if (!voice.player || voice.player.audio !== audio) return;
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        voice.duration = Math.min(MAX_VOICE_SEC, audio.duration);
+        voiceTime.textContent = fmtVoiceClock(voice.duration);
+      }
+    });
+    voiceStatus.textContent = voice.limitReached ? 'Лимит 2:00 — запись остановлена' : 'Готово к отправке';
+    voiceTime.textContent = fmtVoiceClock(voice.duration);
+    updateVoiceButtons();
+  }
+
+  async function startRecording() {
+    if (voice.starting) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      errorEl.textContent = 'Запись голосовых не поддерживается этим браузером.';
+      return;
+    }
+    clearVoiceResources();
+    voice.mode = null;
+    voice.starting = true;
+    updateVoiceButtons();
+    ensureLevelContext();
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: { ideal: 1 },
+          sampleRate: { ideal: 48000 },
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      voice.starting = false;
+      updateVoiceButtons();
+      errorEl.textContent = 'Не удалось получить доступ к микрофону' +
+        (err && err.name === 'NotAllowedError' ? ': разрешение отклонено.' : '.');
+      maybeReload();
+      return;
+    }
+    voice.starting = false;
+    try {
+      const mime = pickVoiceMime();
+      let rec;
+      try {
+        rec = mime
+          ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 128000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 128000 });
+      } catch {
+        rec = new MediaRecorder(stream);
+      }
+      voice.stream = stream;
+      voice.recorder = rec;
+      voice.mime = mime || rec.mimeType || 'audio/webm';
+      voice.chunks = [];
+      voice.startedAt = Date.now();
+      voice.limitReached = false;
+      voice.duration = 0;
+      voice.blob = null;
+      voice.uploading = false;
+      voice.mode = 'recording';
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size) voice.chunks.push(ev.data);
+      };
+      rec.onerror = () => {
+        errorEl.textContent = 'Ошибка записи голосового.';
+        resetVoice();
+      };
+      rec.onstop = () => finalizeRecording();
+      rec.start();
+      startLevelMeter(stream);
+      voiceStatus.textContent = 'Идёт запись…';
+      voicePlayerHost.textContent = '';
+      updateRecordingTime();
+      voice.timer = setInterval(updateRecordingTime, 200);
+      updateVoiceButtons();
+      errorEl.textContent = '';
+    } catch {
+      stopVoiceStream();
+      resetVoice();
+      errorEl.textContent = 'Не удалось начать запись голосового.';
+    }
+  }
+
+  async function sendVoice() {
+    if (voice.mode !== 'preview' || !voice.blob || voice.uploading) return;
+    voice.uploading = true;
+    updateVoiceButtons();
+    voiceStatus.textContent = 'Отправка…';
+    try {
+      const res = await fetch('/api/voice', {
+        method: 'POST',
+        headers: {
+          'Content-Type': voice.blob.type || 'application/octet-stream',
+          'X-Duration': String(voice.duration || 0),
+        },
+        body: voice.blob,
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      const meta = await res.json();
+      if (!meta || !meta.id) throw new Error('сервер не вернул ID голосового');
+      if (!send({
+        type: 'chat',
+        text: '',
+        voiceId: meta.id,
+        offset: localTzOffset(),
+        zone: tzZoneName(),
+      })) {
+        throw new Error('Нет соединения с сервером…');
+      }
+      resetVoice();
+      errorEl.textContent = '';
+    } catch (err) {
+      voice.uploading = false;
+      voiceStatus.textContent = voice.limitReached ? 'Лимит 2:00 — запись остановлена' : 'Готово к отправке';
+      updateVoiceButtons();
+      errorEl.textContent = 'Не удалось отправить голосовое: ' + (err && err.message ? err.message : 'ошибка');
+    }
+  }
+
+  micBtn.addEventListener('click', () => {
+    if (voice.mode === 'recording') {
+      stopRecording();
+      return;
+    }
+    if (voice.mode === 'preview' || voice.starting) return;
+    startRecording();
+  });
+  voiceStopBtn.addEventListener('click', stopRecording);
+  voiceCancelRecBtn.addEventListener('click', resetVoice);
+  voiceDeleteBtn.addEventListener('click', resetVoice);
+  voiceRedoBtn.addEventListener('click', () => startRecording());
+  voiceSendBtn.addEventListener('click', sendVoice);
+  updateVoiceButtons();
+
+  // ---------- Обновление страницы при выходе новой версии ----------
+
+  const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || '';
+  const LS_RELOADED_VERSION = 'nytree_reloaded_version';
+  let pendingVersion = '';
+  let reloading = false;
+
+  function hasPendingInput() {
+    return (msgInput && msgInput.value.trim() !== '') || voiceBusy();
+  }
+
+  function reloadToVersion(v) {
+    if (reloading) return;
+    reloading = true;
+    saveChatPos();
+    try { sessionStorage.setItem(LS_RELOADED_VERSION, v); } catch { /* ignore */ }
+    location.reload();
+  }
+
+  function maybeReload() {
+    if (!pendingVersion || reloading) return;
+    if (hasPendingInput()) {
+      updateNotice.hidden = false;
+      return;
+    }
+    reloadToVersion(pendingVersion);
+  }
+
+  function checkServerVersion(v) {
+    if (!v || !APP_VERSION || v === APP_VERSION) return;
+    let prev = '';
+    try { prev = sessionStorage.getItem(LS_RELOADED_VERSION) || ''; } catch { /* ignore */ }
+    if (prev === v) return; // уже перезагружались на эту версию — не зацикливаемся
+    pendingVersion = v;
+    maybeReload();
+  }
+
+  updateNowBtn.addEventListener('click', () => {
+    if (pendingVersion) reloadToVersion(pendingVersion);
+  });
+
+  // ---------- Полноэкранный режим ----------
+
+  const isIOS = /iP(ad|hone|od)/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const canFullscreen = !isIOS &&
+    !!document.fullscreenEnabled &&
+    typeof document.documentElement.requestFullscreen === 'function';
+
+  function syncFullscreenBtn() {
+    const fs = !!document.fullscreenElement;
+    fsBtn.textContent = fs ? '⤢' : '⛶';
+    const title = fs ? 'Выйти из полноэкранного режима' : 'Во весь экран';
+    fsBtn.title = title;
+    fsBtn.setAttribute('aria-label', title);
+  }
+  if (canFullscreen) {
+    fsBtn.hidden = false;
+    syncFullscreenBtn();
+  }
+  fsBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { /* ignore */ }
+  });
+  document.addEventListener('fullscreenchange', syncFullscreenBtn);
 
   // Сворачивание чата.
   function setCollapsed(collapsed, persist = true) {
@@ -1123,7 +2224,9 @@
         ? ''
         : Math.min(window.innerWidth - (window.innerWidth <= 600 ? 16 : 32), 350) + 'px';
     }
+    applyChatHeight();
     clampChat();
+    saveChatPos();
   }
 
   collapseBtn.addEventListener('click', (e) => {
@@ -1134,10 +2237,55 @@
   const collapsedPref = localStorage.getItem(LS_COLLAPSED);
   if (collapsedPref === '1' || (collapsedPref === null && window.innerWidth < 520)) {
     setCollapsed(true, collapsedPref !== null);
+  } else {
+    applyChatHeight();
   }
 
   // Перетаскивание чата за заголовок.
   let drag = null;
+  let heightResize = null;
+
+  chatResizeEl.addEventListener('pointerdown', (e) => {
+    if (chatEl.classList.contains('collapsed')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const rect = chatEl.getBoundingClientRect();
+    heightResize = {
+      startY: e.clientY,
+      startHeight: rect.height,
+      bottom: rect.bottom,
+    };
+    chatEl.classList.add('resizing');
+    try { chatResizeEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.preventDefault();
+    e.stopPropagation();
+  });
+
+  chatResizeEl.addEventListener('pointermove', (e) => {
+    if (!heightResize) return;
+    const dy = e.clientY - heightResize.startY;
+    const maxH = Math.max(MIN_CHAT_HEIGHT, Math.min(heightResize.bottom - 4, window.innerHeight - MAX_CHAT_HEIGHT_MARGIN));
+    let newHeight = heightResize.startHeight - dy;
+    newHeight = Math.max(MIN_CHAT_HEIGHT, Math.min(newHeight, maxH));
+    customChatHeight = Math.round(newHeight);
+    applyChatHeight();
+    if (chatEl.classList.contains('dragged')) {
+      const newTop = heightResize.bottom - customChatHeight;
+      chatEl.style.top = Math.max(4, newTop) + 'px';
+    }
+  });
+
+  function endHeightResize(e) {
+    if (!heightResize) return;
+    heightResize = null;
+    chatEl.classList.remove('resizing');
+    try { chatResizeEl.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    clampChat();
+    saveChatHeight();
+    if (chatEl.classList.contains('dragged')) saveChatPos();
+  }
+
+  chatResizeEl.addEventListener('pointerup', endHeightResize);
+  chatResizeEl.addEventListener('pointercancel', endHeightResize);
 
   function clampChat() {
     if (!chatEl.classList.contains('dragged')) return;
@@ -1147,6 +2295,39 @@
     const y = Math.max(4, Math.min(rect.top, window.innerHeight - rect.height - 4));
     chatEl.style.left = x + 'px';
     chatEl.style.top = y + 'px';
+  }
+
+  function saveChatPos() {
+    if (!chatEl.classList.contains('dragged')) return;
+    const rect = chatEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    try {
+      localStorage.setItem(LS_POS, JSON.stringify({
+        left: Math.round(rect.left),
+        top: Math.round(rect.top),
+        width: Math.round(rect.width),
+      }));
+    } catch { /* ignore */ }
+  }
+
+  function restoreChatPos() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(LS_POS) || 'null');
+    } catch { /* ignore */ }
+    if (!saved || !Number.isFinite(saved.left) || !Number.isFinite(saved.top)) return;
+    chatEl.classList.add('dragged');
+    chatEl.style.left = Math.round(saved.left) + 'px';
+    chatEl.style.top = Math.round(saved.top) + 'px';
+    chatEl.style.right = 'auto';
+    chatEl.style.bottom = 'auto';
+    if (Number.isFinite(saved.width) && saved.width > 0) {
+      chatEl.style.width = Math.round(saved.width) + 'px';
+    }
+    requestAnimationFrame(() => {
+      clampChat();
+      saveChatPos();
+    });
   }
 
   headerEl.addEventListener('pointerdown', (e) => {
@@ -1178,10 +2359,13 @@
     drag = null;
     try { headerEl.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     clampChat();
+    saveChatPos();
   }
 
   headerEl.addEventListener('pointerup', endDrag);
   headerEl.addEventListener('pointercancel', endDrag);
+  restoreChatPos();
+  window.addEventListener('beforeunload', saveChatPos);
 
   let resizeRaf = 0;
   window.addEventListener('resize', () => {
@@ -1190,7 +2374,9 @@
     resizeRaf = requestAnimationFrame(() => {
       layoutAll();
       drawFrame();
+      applyChatHeight();
       clampChat();
+      saveChatPos();
     });
   });
 
