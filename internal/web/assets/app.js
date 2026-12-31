@@ -1027,7 +1027,7 @@
     return peaks;
   }
 
-  function decodeAudioPeaks(arrayBuffer) {
+  function decodeAudioBuffer(arrayBuffer) {
     return new Promise((resolve, reject) => {
       try {
         if (!decodeAudioCtx) {
@@ -1043,7 +1043,7 @@
         const copy = arrayBuffer.slice(0);
         decodeAudioCtx.decodeAudioData(
           copy,
-          (buffer) => resolve(computeWaveformPeaks(buffer)),
+          (buffer) => resolve(buffer),
           (err) => reject(err || new Error('decode failed')),
         );
       } catch (err) {
@@ -1052,40 +1052,76 @@
     });
   }
 
-  function loadVoiceWaveformFromBlob(player, blob) {
-    if (!player || !blob || !blob.size || typeof blob.arrayBuffer !== 'function') return;
-    blob.arrayBuffer()
-      .then((buf) => decodeAudioPeaks(buf))
-      .then((peaks) => {
-        if (!player.destroyed) player.ctrl.setPeaks(peaks);
-      })
-      .catch(() => {});
-  }
-
-  function loadVoiceWaveformFromUrl(player, url) {
-    if (!player || typeof fetch !== 'function') return;
-    fetch(url, { cache: 'force-cache' })
-      .then((r) => {
+  function readVoiceSource(source) {
+    if (source && source.blob) {
+      if (typeof source.blob.arrayBuffer === 'function') return source.blob.arrayBuffer();
+      return new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error || new Error('read failed'));
+        fr.readAsArrayBuffer(source.blob);
+      });
+    }
+    if (source && source.url && typeof fetch === 'function') {
+      return fetch(source.url, { cache: 'force-cache' }).then((r) => {
         if (!r.ok) throw new Error('http');
         return r.arrayBuffer();
-      })
-      .then((buf) => decodeAudioPeaks(buf))
-      .then((peaks) => {
-        if (!player.destroyed) player.ctrl.setPeaks(peaks);
-      })
-      .catch(() => {});
+      });
+    }
+    return Promise.reject(new Error('no voice source'));
   }
 
-  function setupVoicePlayer(audio, play, wave, canvas, durEl, knownDuration) {
+  let voicePlayCtx = null;
+  let activeVoicePlayer = null;
+
+  function ensureVoicePlayCtx() {
+    try {
+      if (!voicePlayCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        voicePlayCtx = new AC();
+      }
+      if (voicePlayCtx.state === 'suspended') {
+        const p = voicePlayCtx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+      return voicePlayCtx;
+    } catch {
+      voicePlayCtx = null;
+      return null;
+    }
+  }
+
+  function setupVoicePlayer(source, play, wave, canvas, durEl, knownDuration, onDuration) {
     let duration = Number.isFinite(knownDuration) && knownDuration > 0 ? knownDuration : 0;
     let dragging = false;
     let peaks = null;
+    let buffer = null; // декодированный AudioBuffer для воспроизведения
+    let playing = false;
+    let offset = 0;
+    let sourceNode = null;
+    let startCtxTime = 0;
+    let startOffset = 0;
     let destroyed = false;
     let rafId = 0;
+    let waveformPromise = null;
+    let playbackPromise = null;
+    let wantPlayback = false;
+    let playLoading = false;
+    let ctrl = null;
+
     const getDur = () => {
       if (duration > 0) return duration;
-      if (Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+      if (buffer && Number.isFinite(buffer.duration) && buffer.duration > 0) return buffer.duration;
       return 0;
+    };
+    const getCurrent = () => {
+      const d = getDur();
+      if (playing && voicePlayCtx) {
+        const cur = startOffset + (voicePlayCtx.currentTime - startCtxTime);
+        return Math.max(0, Math.min(d > 0 ? d : cur, cur));
+      }
+      return offset;
     };
     const drawWave = () => {
       const rect = canvas.getBoundingClientRect();
@@ -1102,7 +1138,7 @@
       cctx.clearRect(0, 0, w, h);
       const bars = peaks ? peaks.length : WAVE_BARS;
       const d = getDur();
-      const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const cur = getCurrent();
       const prog = d > 0 ? Math.max(0, Math.min(1, cur / d)) : 0;
       const gap = Math.max(1 * dpr, (w / bars) * 0.28);
       const barW = Math.max(1 * dpr, (w - gap * (bars - 1)) / bars);
@@ -1126,23 +1162,12 @@
     };
     const render = () => {
       const d = getDur();
-      const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const cur = getCurrent();
       const ratio = d > 0 ? Math.max(0, Math.min(1, cur / d)) : 0;
       durEl.textContent = `${fmtVoiceClock(cur)} / ${fmtVoiceClock(d)}`;
       wave.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
       wave.setAttribute('aria-valuetext', `${fmtVoiceClock(cur)} из ${fmtVoiceClock(d)}`);
       drawWave();
-    };
-    const loop = () => {
-      if (destroyed || audio.paused) {
-        rafId = 0;
-        return;
-      }
-      render();
-      rafId = requestAnimationFrame(loop);
-    };
-    const startLoop = () => {
-      if (!destroyed && !rafId) rafId = requestAnimationFrame(loop);
     };
     const stopLoop = () => {
       if (rafId) {
@@ -1150,52 +1175,188 @@
         rafId = 0;
       }
     };
-    const onMeta = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) duration = audio.duration;
-      render();
-    };
-    const onPlay = () => {
-      play.textContent = '⏸';
-      play.title = 'Пауза';
-      play.setAttribute('aria-label', 'Пауза');
-      render();
-      startLoop();
-    };
-    const onPause = () => {
-      play.textContent = '▶';
-      play.title = 'Прослушать';
-      play.setAttribute('aria-label', 'Прослушать');
-      render();
-      stopLoop();
-    };
-    const onEnded = () => {
-      play.textContent = '▶';
-      play.title = 'Прослушать';
-      play.setAttribute('aria-label', 'Прослушать');
-      stopLoop();
-      render();
-    };
-    audio.addEventListener('loadedmetadata', onMeta);
-    audio.addEventListener('durationchange', onMeta);
-    audio.addEventListener('timeupdate', render);
-    audio.addEventListener('play', onPlay);
-    audio.addEventListener('pause', onPause);
-    audio.addEventListener('ended', onEnded);
-    play.addEventListener('click', () => {
-      if (audio.paused) {
-        const p = audio.play();
-        if (p && p.catch) p.catch(() => {});
-      } else {
-        audio.pause();
+    const loop = () => {
+      if (destroyed || !playing) {
+        rafId = 0;
+        return;
       }
-    });
+      render();
+      rafId = requestAnimationFrame(loop);
+    };
+    const startLoop = () => {
+      if (!destroyed && playing && !rafId) rafId = requestAnimationFrame(loop);
+    };
+    const stopSource = () => {
+      if (!sourceNode) return;
+      const s = sourceNode;
+      sourceNode = null;
+      s.onended = null;
+      try { s.stop(); } catch { /* ignore */ }
+      try { s.disconnect(); } catch { /* ignore */ }
+    };
+    const updatePlayUI = () => {
+      play.textContent = playing ? '⏸' : '▶';
+      const title = playing ? 'Пауза' : 'Прослушать';
+      play.title = title;
+      play.setAttribute('aria-label', title);
+    };
+    const loadWaveform = () => {
+      if (waveformPromise) return waveformPromise;
+      waveformPromise = readVoiceSource(source)
+        .then((ab) => decodeAudioBuffer(ab))
+        .then((buf) => {
+          if (destroyed) return;
+          if (Number.isFinite(buf.duration) && buf.duration > 0) {
+            duration = buf.duration;
+            if (onDuration) onDuration(duration);
+          }
+          peaks = computeWaveformPeaks(buf);
+          if (wantPlayback) buffer = buf;
+          render();
+        })
+        .catch(() => {})
+        .finally(() => { waveformPromise = null; });
+      return waveformPromise;
+    };
+    const ensurePlayBuffer = () => {
+      if (buffer) return Promise.resolve(buffer);
+      if (playbackPromise) return playbackPromise;
+      playbackPromise = readVoiceSource(source)
+        .then((ab) => decodeAudioBuffer(ab))
+        .then((buf) => {
+          if (destroyed) throw new Error('destroyed');
+          buffer = buf;
+          if (Number.isFinite(buf.duration) && buf.duration > 0) {
+            duration = buf.duration;
+            if (onDuration) onDuration(duration);
+          }
+          if (!peaks) peaks = computeWaveformPeaks(buf);
+          render();
+          return buf;
+        })
+        .finally(() => { playbackPromise = null; });
+      return playbackPromise;
+    };
+    const startAt = (pos) => {
+      if (!buffer || !voicePlayCtx || destroyed) return false;
+      const ctx = voicePlayCtx;
+      if (ctx.state === 'suspended') {
+        const p = ctx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+      stopSource();
+      const d = getDur();
+      let at = Math.max(0, Math.min(d > 0 ? d : 0, pos));
+      if (d > 0 && at >= d - 0.005) at = Math.max(0, d - 0.01);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      sourceNode = src;
+      startOffset = at;
+      offset = at;
+      startCtxTime = ctx.currentTime;
+      playing = true;
+      src.onended = () => {
+        if (sourceNode !== src) return;
+        sourceNode = null;
+        playing = false;
+        offset = getDur();
+        stopLoop();
+        updatePlayUI();
+        render();
+        if (activeVoicePlayer === ctrl) activeVoicePlayer = null;
+      };
+      try {
+        src.start(0, at);
+      } catch {
+        sourceNode = null;
+        playing = false;
+        return false;
+      }
+      return true;
+    };
+    const pause = () => {
+      if (!playing) return;
+      offset = getCurrent();
+      playing = false;
+      stopSource();
+      stopLoop();
+      updatePlayUI();
+      render();
+    };
+    const releaseBuffer = () => {
+      if (playing) pause();
+      buffer = null;
+      playbackPromise = null;
+    };
+    const seekTo = (pos) => {
+      const d = getDur();
+      if (d <= 0) return;
+      const p = Math.max(0, Math.min(d, pos));
+      if (playing) {
+        if (p >= d - 0.005) {
+          offset = d;
+          playing = false;
+          stopSource();
+          stopLoop();
+          updatePlayUI();
+          render();
+          return;
+        }
+        if (!startAt(p)) {
+          playing = false;
+          offset = p;
+          stopLoop();
+          updatePlayUI();
+        }
+      } else {
+        offset = p;
+      }
+      render();
+    };
+    const togglePlay = async () => {
+      if (playing) {
+        pause();
+        return;
+      }
+      if (playLoading) return;
+      const ctx = ensureVoicePlayCtx();
+      if (!ctx) return;
+      playLoading = true;
+      wantPlayback = true;
+      try {
+        if (activeVoicePlayer && activeVoicePlayer !== ctrl) {
+          activeVoicePlayer.pause();
+          activeVoicePlayer.releaseBuffer();
+        }
+        if (!buffer) {
+          if (waveformPromise) await waveformPromise;
+          if (!buffer) await ensurePlayBuffer();
+        }
+        if (destroyed || !buffer) return;
+        activeVoicePlayer = ctrl;
+        let pos = offset;
+        const d = getDur();
+        if (d > 0 && pos >= d - 0.005) pos = 0;
+        if (!startAt(pos)) return;
+        updatePlayUI();
+        render();
+        startLoop();
+      } catch {
+        playing = false;
+        updatePlayUI();
+        render();
+      } finally {
+        playLoading = false;
+      }
+    };
+    play.addEventListener('click', () => { togglePlay(); });
     const seekFromClientX = (clientX) => {
       const rect = wave.getBoundingClientRect();
       const d = getDur();
       if (!d || rect.width <= 0) return;
       const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      audio.currentTime = frac * d;
-      render();
+      seekTo(frac * d);
     };
     wave.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1225,13 +1386,13 @@
       let changed = true;
       const step = Math.max(0.5, d * 0.05);
       if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-        audio.currentTime = Math.min(d, audio.currentTime + step);
+        seekTo(getCurrent() + step);
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-        audio.currentTime = Math.max(0, audio.currentTime - step);
+        seekTo(getCurrent() - step);
       } else if (e.key === 'Home') {
-        audio.currentTime = 0;
+        seekTo(0);
       } else if (e.key === 'End') {
-        audio.currentTime = Math.max(0, d - 0.05);
+        seekTo(d);
       } else {
         changed = false;
       }
@@ -1248,34 +1409,35 @@
     } else {
       window.addEventListener('resize', onResize);
     }
+    if (source && (source.blob || source.url)) loadWaveform();
     requestAnimationFrame(() => { if (!destroyed) render(); });
     render();
-    return {
+    ctrl = {
       getDuration: getDur,
+      getCurrentTime: getCurrent,
       setPeaks(p) {
         peaks = p;
         drawWave();
       },
+      pause,
+      releaseBuffer,
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        if (activeVoicePlayer === ctrl) activeVoicePlayer = null;
         stopLoop();
-        audio.pause();
-        audio.removeEventListener('loadedmetadata', onMeta);
-        audio.removeEventListener('durationchange', onMeta);
-        audio.removeEventListener('timeupdate', render);
-        audio.removeEventListener('play', onPlay);
-        audio.removeEventListener('pause', onPause);
-        audio.removeEventListener('ended', onEnded);
-        audio.removeAttribute('src');
-        try { audio.load(); } catch { /* ignore */ }
+        stopSource();
+        playing = false;
+        buffer = null;
+        peaks = null;
         if (ro) ro.disconnect();
         else window.removeEventListener('resize', onResize);
       },
     };
+    return ctrl;
   }
 
-  function createVoicePlayer(src, knownDuration) {
+  function createVoicePlayer(source, knownDuration, onDuration) {
     const el = document.createElement('div');
     el.className = 'voice-player';
     const play = document.createElement('button');
@@ -1297,15 +1459,10 @@
     wave.append(canvas);
     const durEl = document.createElement('span');
     durEl.className = 'voice-dur';
-    const audio = document.createElement('audio');
-    audio.preload = 'metadata';
-    audio.src = src;
-    audio.hidden = true;
-    el.append(play, wave, durEl, audio);
-    const ctrl = setupVoicePlayer(audio, play, wave, canvas, durEl, knownDuration);
+    el.append(play, wave, durEl);
+    const ctrl = setupVoicePlayer(source, play, wave, canvas, durEl, knownDuration, onDuration);
     const player = {
       el,
-      audio,
       ctrl,
       destroyed: false,
       destroy() {
@@ -1401,13 +1558,12 @@
 
     if (m.voice && m.voice.id) {
       const voiceSrc = `/api/voice/${encodeURIComponent(m.voice.id)}`;
-      const vp = createVoicePlayer(voiceSrc, m.voice.duration);
+      const vp = createVoicePlayer({ url: voiceSrc }, m.voice.duration);
       const voiceWrap = document.createElement('div');
       voiceWrap.className = 'msg-voice';
       voiceWrap.append(vp.el);
       item.append(voiceWrap);
       item._voicePlayer = vp;
-      loadVoiceWaveformFromUrl(vp, voiceSrc);
     }
 
     return item;
@@ -1989,20 +2145,15 @@
     const elapsed = Math.min(MAX_VOICE_SEC, Math.max(0, (Date.now() - voice.startedAt) / 1000));
     voice.blob = blob;
     voice.duration = elapsed || 0;
-    voice.url = URL.createObjectURL(blob);
     voice.mode = 'preview';
     destroyVoicePlayer();
-    voice.player = createVoicePlayer(voice.url, voice.duration);
-    voicePlayerHost.append(voice.player.el);
-    loadVoiceWaveformFromBlob(voice.player, blob);
-    const audio = voice.player.audio;
-    audio.addEventListener('loadedmetadata', () => {
-      if (!voice.player || voice.player.audio !== audio) return;
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        voice.duration = Math.min(MAX_VOICE_SEC, audio.duration);
-        voiceTime.textContent = fmtVoiceClock(voice.duration);
-      }
+    const player = createVoicePlayer({ blob }, voice.duration, (d) => {
+      if (voice.player !== player) return;
+      voice.duration = Math.min(MAX_VOICE_SEC, d);
+      voiceTime.textContent = fmtVoiceClock(voice.duration);
     });
+    voice.player = player;
+    voicePlayerHost.append(player.el);
     voiceStatus.textContent = voice.limitReached ? 'Лимит 2:00 — запись остановлена' : 'Готово к отправке';
     voiceTime.textContent = fmtVoiceClock(voice.duration);
     updateVoiceButtons();
@@ -2088,11 +2239,13 @@
     updateVoiceButtons();
     voiceStatus.textContent = 'Отправка…';
     try {
+      const rawDur = voice.player ? voice.player.ctrl.getDuration() : voice.duration;
+      const sendDuration = Math.min(MAX_VOICE_SEC, Math.max(0, Number.isFinite(rawDur) ? rawDur : 0));
       const res = await fetch('/api/voice', {
         method: 'POST',
         headers: {
           'Content-Type': voice.blob.type || 'application/octet-stream',
-          'X-Duration': String(voice.duration || 0),
+          'X-Duration': String(sendDuration),
         },
         body: voice.blob,
       });
