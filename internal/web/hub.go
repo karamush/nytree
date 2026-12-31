@@ -43,6 +43,7 @@ type clientConfig struct {
 	Blink         int    `json:"blink"`
 	SpeedMs       int    `json:"speedMs"`
 	Height        int    `json:"height"`
+	WakeLock      bool   `json:"wakeLock"` // запрашивать Screen Wake Lock в браузере
 }
 
 // settingsUpdate — частичное обновление визуальных настроек от модератора.
@@ -123,6 +124,7 @@ func makeVisualConfig(cfg config.Config) clientConfig {
 		Blink:         blink,
 		SpeedMs:       ms,
 		Height:        cfg.Height,
+		WakeLock:      !cfg.NoSleepLock,
 	}
 }
 

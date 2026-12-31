@@ -72,7 +72,7 @@ func Parse(args []string) (Config, error) {
 	fs.BoolVar(&cfg.Star, "star", cfg.Star, "звезда на макушке")
 	fs.IntVar(&cfg.Blink, "blink", cfg.Blink, "период мигания игрушек и гирлянды в кадрах (2 — в два раза реже частоты кадра)")
 	fs.IntVar(&cfg.Height, "height", cfg.Height, "высота ёлки в строках (0 — на всю высоту окна)")
-	fs.BoolVar(&cfg.NoSleepLock, "no-sleep-lock", cfg.NoSleepLock, "не блокировать засыпание экрана")
+	fs.BoolVar(&cfg.NoSleepLock, "no-sleep-lock", cfg.NoSleepLock, "не блокировать засыпание экрана (TUI; в веб-режиме отключает Screen Wake Lock)")
 	fs.BoolVar(&cfg.Countdown, "countdown", cfg.Countdown, "показывать обратный отсчёт до Нового года отдельной строкой под текстом")
 	fs.BoolVar(&cfg.Fireworks, "fireworks", cfg.Fireworks, "включить салюты (без флага запускаются автоматически в Новый год)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "показать версию и выйти")

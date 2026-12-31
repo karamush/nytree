@@ -364,6 +364,14 @@ input[type="text"]:focus {
   cursor: default;
 }
 
+.chat-wake {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1;
+  color: #ffd479;
+  text-shadow: 0 0 6px rgba(255, 212, 121, 0.55);
+}
+
 .chat-unread {
   flex-shrink: 0;
   display: inline-flex;

@@ -59,6 +59,7 @@
     blink: 2,
     speedMs: 100,
     height: 0,
+    wakeLock: true,
   };
 
   const canvas = document.getElementById('scene');
@@ -564,6 +565,7 @@
   const headerEl = document.getElementById('dragHandle');
   const unreadEl = document.getElementById('unread');
   const tzTipEl = document.getElementById('tzTip');
+  const wakeEl = document.getElementById('wake');
   const modBtn = document.getElementById('modBtn');
   const modPanel = document.getElementById('modPanel');
   const modTitle = document.getElementById('modTitle');
@@ -624,8 +626,76 @@
     document.title = baseTitle;
   }
 
+  // ---------- Screen Wake Lock: не даём экрану засыпать, пока открыта вкладка ----------
+
+  let wakeLock = null;
+  let wakeLockWanted = false; // включится после init-конфига с сервера
+
+  function setWakeIndicator(active) {
+    wakeEl.hidden = !active;
+  }
+
+  function releaseWakeLock() {
+    if (wakeLock) {
+      const lock = wakeLock;
+      wakeLock = null;
+      setWakeIndicator(false);
+      document.body.dataset.wake = 'off';
+      try { lock.release(); } catch { /* ignore */ }
+    }
+  }
+
+  async function requestWakeLock() {
+    if (!wakeLockWanted) {
+      releaseWakeLock();
+      return;
+    }
+    if (!('wakeLock' in navigator) || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') {
+      document.body.dataset.wake = 'unsupported';
+      setWakeIndicator(false);
+      return;
+    }
+    if (document.hidden || document.visibilityState !== 'visible') return;
+    if (wakeLock) return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!wakeLockWanted) {
+        try { lock.release(); } catch { /* ignore */ }
+        return;
+      }
+      wakeLock = lock;
+      document.body.dataset.wake = 'active';
+      setWakeIndicator(true);
+      lock.addEventListener('release', () => {
+        if (wakeLock === lock) {
+          wakeLock = null;
+          setWakeIndicator(false);
+          document.body.dataset.wake = 'released';
+        }
+      });
+    } catch {
+      wakeLock = null;
+      setWakeIndicator(false);
+      document.body.dataset.wake = 'unavailable';
+    }
+  }
+
+  // Некоторые браузеры выдают Wake Lock только после жеста пользователя —
+  // пробуем ещё раз при первом клике/касании/нажатии клавиши.
+  function retryWakeLock() {
+    if (wakeLockWanted && !wakeLock) requestWakeLock();
+  }
+  document.addEventListener('pointerdown', retryWakeLock, { passive: true });
+  document.addEventListener('keydown', retryWakeLock);
+  window.addEventListener('pagehide', releaseWakeLock);
+
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) stopTitleBlink();
+    if (document.hidden) {
+      releaseWakeLock();
+    } else {
+      stopTitleBlink();
+      requestWakeLock();
+    }
   });
 
   function setOnline(n) {
@@ -877,6 +947,9 @@
     layoutAll();
     drawFrame();
     syncModPanel();
+    wakeLockWanted = vis.wakeLock !== false;
+    if (wakeLockWanted) requestWakeLock();
+    else releaseWakeLock();
   }
 
   function sendSettings(settings) {

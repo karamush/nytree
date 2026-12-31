@@ -403,6 +403,28 @@ func TestModeratorLiveSettings(t *testing.T) {
 	}
 }
 
+func TestWakeLockConfig(t *testing.T) {
+	s, err := New(testConfig(t, 10), discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.store.Close()
+	if cfg := s.hub.clientConfig(); cfg == nil || !cfg.WakeLock {
+		t.Errorf("по умолчанию WakeLock должен быть включён: %+v", cfg)
+	}
+
+	cfgOff := testConfig(t, 10)
+	cfgOff.NoSleepLock = true
+	s2, err := New(cfgOff, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.store.Close()
+	if s2.hub.clientConfig().WakeLock {
+		t.Error("при -no-sleep-lock WakeLock в браузере должен быть выключен")
+	}
+}
+
 func TestModerationDisabledWithoutServerKey(t *testing.T) {
 	s, err := New(testConfig(t, 10), discardLogger()) // ModKey пуст
 	if err != nil {
