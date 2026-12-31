@@ -34,5 +34,6 @@ go.work.sum
 .idea/
 .vscode/
 
-# история чата веб-режима
+# история чата и голосовые веб-режима
 /chat_history.jsonl
+/voice

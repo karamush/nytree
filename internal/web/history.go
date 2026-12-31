@@ -26,6 +26,20 @@ type Message struct {
 	// У старых сообщений этих полей нет.
 	TZOffset *int   `json:"tzOffset,omitempty"`
 	TZ       string `json:"tz,omitempty"`
+	// Голосовое сообщение (если есть): метаданные файла в voice-dir.
+	Voice *Voice `json:"voice,omitempty"`
+	// Служебные данные для файла истории: IP и User-Agent автора.
+	// Клиентам чата не передаются (см. Public).
+	IP string `json:"ip,omitempty"`
+	UA string `json:"ua,omitempty"`
+}
+
+// Public возвращает копию сообщения без служебных данных (IP и User-Agent),
+// которые сохраняются только в файле истории и не рассылаются зрителям.
+func (m Message) Public() Message {
+	m.IP = ""
+	m.UA = ""
+	return m
 }
 
 // Store хранит историю чата в памяти (последние maxMessages) и дописывает
@@ -207,6 +221,48 @@ func (s *Store) Last(n int) []Message {
 	out := make([]Message, n)
 	copy(out, s.messages[len(s.messages)-n:])
 	return out
+}
+
+// Count возвращает общее число сообщений в истории.
+func (s *Store) Count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.messages)
+}
+
+// Before возвращает до limit сообщений, предшествующих сообщению с ID before
+// (или последние limit, если before пуст), в хронологическом порядке, а также
+// признак наличия более ранних сообщений.
+func (s *Store) Before(before string, limit int) ([]Message, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 || len(s.messages) == 0 {
+		return nil, false
+	}
+	end := len(s.messages)
+	if before != "" {
+		idx := -1
+		for i := range s.messages {
+			if s.messages[i].ID == before {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil, false
+		}
+		end = idx
+	}
+	if end <= 0 {
+		return nil, false
+	}
+	start := end - limit
+	if start < 0 {
+		start = 0
+	}
+	out := make([]Message, end-start)
+	copy(out, s.messages[start:end])
+	return out, start > 0
 }
 
 // Close закрывает файл истории.

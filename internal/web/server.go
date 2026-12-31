@@ -1,13 +1,21 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,13 +25,39 @@ import (
 //go:embed assets/*
 var assetsFS embed.FS
 
+// assetsVersion вычисляет короткий хеш встроенных файлов клиента. Он
+// используется, чтобы открытые вкладки замечали обновление версии сайта
+// (в том числе в dev-сборках, где версия бинарника одна и та же).
+func assetsVersion() string {
+	entries, err := fs.ReadDir(assetsFS, "assets")
+	if err != nil {
+		return "dev"
+	}
+	h := sha256.New()
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, err := assetsFS.ReadFile("assets/" + e.Name())
+		if err != nil {
+			continue
+		}
+		_, _ = h.Write([]byte(e.Name()))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(data)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
 // Server — HTTP-сервер ёлки: статика браузерного клиента, конфиг и WebSocket.
 type Server struct {
-	cfg    config.Config
-	store  *Store
-	hub    *Hub
-	logger *log.Logger
-	mux    *http.ServeMux
+	cfg     config.Config
+	store   *Store
+	voices  *VoiceStore
+	hub     *Hub
+	logger  *log.Logger
+	mux     *http.ServeMux
+	version string
 }
 
 // New создаёт сервер и открывает файл истории чата.
@@ -35,13 +69,31 @@ func New(cfg config.Config, logger *log.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{
-		cfg:    cfg,
-		store:  store,
-		hub:    newHub(cfg, store, logger),
-		logger: logger,
-		mux:    http.NewServeMux(),
+	voiceDir := cfg.VoiceDir
+	if voiceDir == "" {
+		if cfg.HistoryFile != "" {
+			voiceDir = filepath.Join(filepath.Dir(cfg.HistoryFile), "voice")
+		} else {
+			voiceDir = "voice"
+		}
 	}
+	voices, err := OpenVoiceStore(voiceDir)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	version := assetsVersion()
+	s := &Server{
+		cfg:     cfg,
+		store:   store,
+		voices:  voices,
+		hub:     newHub(cfg, store, voices, logger, version),
+		logger:  logger,
+		mux:     http.NewServeMux(),
+		version: version,
+	}
+	s.mux.HandleFunc("/api/voice", s.handleVoiceUpload)
+	s.mux.HandleFunc("/api/voice/", s.handleVoiceGet)
 	s.mux.HandleFunc("/ws", s.hub.handleWS)
 	s.mux.HandleFunc("/static/", s.serveStatic)
 	s.mux.HandleFunc("/", s.serveIndex)
@@ -91,9 +143,68 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, ctype 
 		http.NotFound(w, r)
 		return
 	}
+	if name == "index.html" {
+		data = bytes.ReplaceAll(data, []byte("{{VERSION}}"), []byte(s.version))
+	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Nytree-Version", s.version)
 	_, _ = w.Write(data)
+}
+
+// handleVoiceUpload принимает запись голосового сообщения (сырые байты
+// аудио в теле запроса). Длительность передаётся в заголовке X-Duration.
+func (s *Server) handleVoiceUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxVoiceBytes+1)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			http.Error(w, "голосовое слишком большое", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "не удалось прочитать данные", http.StatusBadRequest)
+		return
+	}
+	if len(data) > maxVoiceBytes {
+		http.Error(w, "голосовое слишком большое", http.StatusRequestEntityTooLarge)
+		return
+	}
+	duration := 0.0
+	if raw := strings.TrimSpace(r.Header.Get("X-Duration")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil {
+			duration = v
+		}
+	}
+	v, err := s.voices.Save(data, duration)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "слишком большое") {
+			status = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// handleVoiceGet отдаёт сохранённое голосовое по ID.
+func (s *Server) handleVoiceGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/voice/")
+	if id == "" || strings.Contains(id, "/") || !s.voices.Serve(w, r, id) {
+		http.NotFound(w, r)
+	}
 }
 
 // Run запускает HTTP-сервер и работает до отмены ctx или ошибки.

@@ -32,6 +32,7 @@ type Config struct {
 	HistoryFile string // файл истории чата (JSONL)
 	ChatRate    int    // лимит сообщений в минуту на подключение
 	ModKey      string // секретный ключ модератора (пусто — модерация выключена)
+	VoiceDir    string // каталог для голосовых сообщений (пусто — voice рядом с историей)
 }
 
 // Default возвращает настройки по умолчанию.
@@ -82,6 +83,7 @@ func Parse(args []string) (Config, error) {
 	fs.StringVar(&cfg.HistoryFile, "history", cfg.HistoryFile, "файл истории чата в веб-режиме (JSONL, пусто — не сохранять)")
 	fs.IntVar(&cfg.ChatRate, "chat-rate", cfg.ChatRate, "лимит сообщений чата в минуту с одного подключения")
 	fs.StringVar(&cfg.ModKey, "mod-key", cfg.ModKey, "секретный ключ модератора (URL ?mod=ключ); пусто — модерация выключена")
+	fs.StringVar(&cfg.VoiceDir, "voice-dir", cfg.VoiceDir, "каталог для голосовых сообщений веб-чата (пусто — voice рядом с файлом истории)")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err

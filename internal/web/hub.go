@@ -18,13 +18,14 @@ import (
 )
 
 const (
-	chatWindow       = time.Minute
-	maxChatRunes     = 300
-	maxNameRunes     = 24
-	maxTitleRunes    = 80
-	maxTextRunes     = 200
-	historySendLimit = 100
-	defaultTitle     = "Новогодняя ёлка"
+	chatWindow        = time.Minute
+	maxChatRunes      = 300
+	maxNameRunes      = 24
+	maxTitleRunes     = 80
+	maxTextRunes      = 200
+	historySendLimit  = 100
+	defaultTitle      = "Новогодняя ёлка"
+	maxUserAgentRunes = 300
 )
 
 // clientConfig — визуальные настройки, которые сервер передаёт браузеру.
@@ -68,6 +69,11 @@ type serverMsg struct {
 	RetryAfter int           `json:"retryAfter,omitempty"`
 	Limit      int           `json:"limit,omitempty"`
 	Window     int           `json:"window,omitempty"`
+	Version    string        `json:"version,omitempty"`
+	ClientID   string        `json:"clientId,omitempty"`
+	Messages   []Message     `json:"messages,omitempty"`
+	Total      int           `json:"total,omitempty"`
+	HasMore    bool          `json:"hasMore,omitempty"`
 }
 
 type clientMsg struct {
@@ -75,6 +81,8 @@ type clientMsg struct {
 	Text     string          `json:"text"`
 	Name     string          `json:"name"`
 	ID       string          `json:"id"`
+	Before   string          `json:"before"`
+	VoiceID  string          `json:"voiceId"`
 	Settings *settingsUpdate `json:"settings"`
 	// Часовой пояс автора сообщения (присылает браузер).
 	Offset *int   `json:"offset"`
@@ -83,9 +91,11 @@ type clientMsg struct {
 
 // Hub — WebSocket-хаб чата: клиенты, присутствие, лимиты и история.
 type Hub struct {
-	cfg    config.Config
-	store  *Store
-	logger *log.Logger
+	cfg     config.Config
+	store   *Store
+	voices  *VoiceStore
+	logger  *log.Logger
+	version string
 
 	mu      sync.Mutex
 	clients map[*Client]struct{}
@@ -128,11 +138,13 @@ func makeVisualConfig(cfg config.Config) clientConfig {
 	}
 }
 
-func newHub(cfg config.Config, store *Store, logger *log.Logger) *Hub {
+func newHub(cfg config.Config, store *Store, voices *VoiceStore, logger *log.Logger, version string) *Hub {
 	return &Hub{
 		cfg:     cfg,
 		store:   store,
+		voices:  voices,
 		logger:  logger,
+		version: version,
 		clients: make(map[*Client]struct{}),
 		rng:     rand.New(rand.NewSource(time.Now().UnixNano())),
 		visual:  makeVisualConfig(cfg),
@@ -149,7 +161,9 @@ func newHub(cfg config.Config, store *Store, logger *log.Logger) *Hub {
 type Client struct {
 	hub       *Hub
 	conn      *websocket.Conn
-	remote    string
+	id        string // случайный ID подключения (для определения своих сообщений)
+	remote    string // реальный IP клиента (с учётом прокси)
+	userAgent string
 	send      chan []byte
 	name      string
 	limiter   *Limiter
@@ -181,17 +195,19 @@ func (h *Hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	c := &Client{
 		hub:       h,
 		conn:      conn,
-		remote:    r.RemoteAddr,
+		id:        newMessageID(),
+		remote:    clientIP(r),
+		userAgent: cleanText(r.UserAgent(), maxUserAgentRunes),
 		send:      make(chan []byte, 64),
 		limiter:   NewLimiter(h.cfg.ChatRate, chatWindow),
 		moderator: h.checkModKey(r),
 	}
 	go c.writePump()
 	name, online := h.add(c)
-	h.logger.Printf("[web] подключился %s как «%s» (в сети: %d)", r.RemoteAddr, name, online)
+	h.logger.Printf("[web] подключился %s как «%s» (в сети: %d)", c.remote, name, online)
 	c.readPump()
 	h.remove(c)
-	h.logger.Printf("[web] отключился %s «%s» (в сети: %d)", r.RemoteAddr, c.name, h.onlineCount())
+	h.logger.Printf("[web] отключился %s «%s» (в сети: %d)", c.remote, c.name, h.onlineCount())
 }
 
 // uniqueNameLocked генерирует случайное новогоднее имя, не занятое среди
@@ -230,15 +246,24 @@ func (h *Hub) add(c *Client) (string, int) {
 	h.clients[c] = struct{}{}
 	online := len(h.clients)
 
+	history := h.store.Last(historySendLimit)
+	total := h.store.Count()
+	for i := range history {
+		history[i] = history[i].Public()
+	}
 	c.enqueue(serverMsg{
 		Type:      "init",
+		ClientID:  c.id,
 		Name:      c.name,
 		Online:    online,
-		History:   h.store.Last(historySendLimit),
+		History:   history,
+		Total:     total,
+		HasMore:   total > len(history),
 		Config:    h.clientConfig(),
 		Limit:     h.cfg.ChatRate,
 		Window:    int(chatWindow / time.Second),
 		Moderator: c.moderator,
+		Version:   h.version,
 	})
 	h.broadcastLocked(serverMsg{Type: "presence", Online: online})
 	return c.name, online
@@ -319,7 +344,9 @@ func (c *Client) readPump() {
 		case "name":
 			c.handleName(m.Name)
 		case "chat":
-			c.handleChat(m.Text, m.Offset, m.Zone)
+			c.handleChat(m.Text, m.Offset, m.Zone, m.VoiceID)
+		case "history":
+			c.handleHistory(m.Before)
 		case "delete":
 			c.handleDelete(m.ID)
 		case "settings":
@@ -366,9 +393,25 @@ func (c *Client) handleName(raw string) {
 	c.hub.logger.Printf("[web] %s выбрал имя «%s»", c.remote, name)
 }
 
-func (c *Client) handleChat(raw string, offset *int, zone string) {
+// handleHistory отправляет клиенту порцию более ранних сообщений.
+func (c *Client) handleHistory(before string) {
+	before = strings.TrimSpace(before)
+	msgs, hasMore := c.hub.store.Before(before, historySendLimit)
+	for i := range msgs {
+		msgs[i] = msgs[i].Public()
+	}
+	c.enqueue(serverMsg{
+		Type:     "history",
+		Messages: msgs,
+		Total:    c.hub.store.Count(),
+		HasMore:  hasMore,
+	})
+}
+
+func (c *Client) handleChat(raw string, offset *int, zone, voiceID string) {
 	text := cleanText(raw, maxChatRunes)
-	if text == "" {
+	voiceID = strings.TrimSpace(voiceID)
+	if text == "" && voiceID == "" {
 		return
 	}
 	if ok, retry := c.limiter.Allow(); !ok {
@@ -386,6 +429,20 @@ func (c *Client) handleChat(raw string, offset *int, zone string) {
 		return
 	}
 
+	var voice *Voice
+	if voiceID != "" {
+		v, ok := c.hub.voices.Claim(voiceID)
+		if !ok {
+			c.enqueue(serverMsg{
+				Type:  "error",
+				Code:  "voice_not_found",
+				Error: "Голосовое сообщение не найдено, запишите заново.",
+			})
+			return
+		}
+		voice = &v
+	}
+
 	var tzOffset *int
 	var tz string
 	if offset != nil && *offset >= -14*60 && *offset <= 14*60 {
@@ -393,12 +450,28 @@ func (c *Client) handleChat(raw string, offset *int, zone string) {
 		tzOffset = &v
 		tz = cleanZone(zone)
 	}
-	msg := Message{ID: newMessageID(), TS: time.Now(), Name: c.name, Text: text, TZOffset: tzOffset, TZ: tz}
+	msg := Message{
+		ID: newMessageID(), TS: time.Now(), Name: c.name, Text: text,
+		Voice: voice, TZOffset: tzOffset, TZ: tz,
+		IP: c.remote, UA: c.userAgent,
+	}
 	if err := c.hub.store.Append(msg); err != nil {
 		c.hub.logger.Printf("[chat] ошибка записи истории: %v", err)
 	}
-	c.hub.broadcast(serverMsg{Type: "chat", Message: &msg})
-	c.hub.logger.Printf("[chat] %s: %s", c.name, text)
+	pub := msg.Public()
+	c.hub.broadcast(serverMsg{
+		Type:     "chat",
+		Message:  &pub,
+		ClientID: c.id,
+		Total:    c.hub.store.Count(),
+	})
+	if voice != nil && text == "" {
+		c.hub.logger.Printf("[chat] %s (%s): [голосовое, %.1f с]", c.name, c.remote, voice.Duration)
+	} else if voice != nil {
+		c.hub.logger.Printf("[chat] %s (%s): %s [голосовое, %.1f с]", c.name, c.remote, text, voice.Duration)
+	} else {
+		c.hub.logger.Printf("[chat] %s (%s): %s", c.name, c.remote, text)
+	}
 }
 
 // handleDelete удаляет сообщение по ID. Доступно только модератору
@@ -429,8 +502,11 @@ func (c *Client) handleDelete(id string) {
 		c.enqueue(serverMsg{Type: "error", Code: "not_found", Error: "Сообщение уже удалено."})
 		return
 	}
-	c.hub.broadcast(serverMsg{Type: "delete", ID: id})
-	c.hub.logger.Printf("[chat] %s удалил сообщение «%s» (автор: %s)", c.name, removed.Text, removed.Name)
+	if removed.Voice != nil {
+		c.hub.voices.Remove(removed.Voice.ID)
+	}
+	c.hub.broadcast(serverMsg{Type: "delete", ID: id, Total: c.hub.store.Count()})
+	c.hub.logger.Printf("[chat] %s удалил сообщение «%s» (автор: %s, ip: %s)", c.name, removed.Text, removed.Name, removed.IP)
 }
 
 // handleSettings меняет визуальные настройки на лету (только модератор) и
