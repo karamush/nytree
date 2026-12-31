@@ -16,6 +16,7 @@ LISTEN_ADDR="localhost:64765"
 MOD_KEY=""
 BINARY=""
 ASSUME_YES=0
+FORCE=0
 
 USER_SET=0
 GROUP_SET=0
@@ -66,6 +67,7 @@ usage() {
   -g, --group NAME    группа сервиса (по умолчанию совпадает с пользователем)
   -d, --dir PATH      каталог приложения (по умолчанию: /home/nytree/app)
   -y, --yes           не задавать вопросов (использовать флаги и умолчания)
+  -f, --force         переустановить бинарник, даже если версия уже последняя
   -h, --help          показать эту справку
 
 Примеры:
@@ -119,6 +121,8 @@ while [ $# -gt 0 ]; do
       APP_DIR="$2"; DIR_SET=1; shift 2 ;;
     -y|--yes|--non-interactive)
       ASSUME_YES=1; shift ;;
+    -f|--force)
+      FORCE=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -314,6 +318,17 @@ download_release_binary() {
   asset="newyear-tree_${ver}_${os_name}_${arch}.tar.gz"
   base_url="$REPO_URL/releases/download/$tag"
 
+  # Уже установлена последняя версия — бинарник не скачиваем и не трогаем.
+  if [ "$FORCE" -eq 0 ] && [ -n "$installed_ver" ] && [ "$installed_ver" = "$ver" ] && [ -x "$TARGET_BIN" ]; then
+    printf '+ установлена последняя версия %s — бинарник не обновляю\n' "$ver"
+    BINARY="$TARGET_BIN"
+    BIN_SKIPPED=1
+    return 0
+  fi
+  if [ -n "$installed_ver" ] && [ "$installed_ver" != "$ver" ]; then
+    printf '+ обновление бинарника: %s → %s\n' "$installed_ver" "$ver"
+  fi
+
   printf '+ скачивание релиза %s (%s)…\n' "$tag" "$asset"
   fetch "$base_url/$asset" "$TMP_DIR/$asset" || die "не удалось скачать $base_url/$asset"
 
@@ -342,6 +357,15 @@ download_release_binary() {
   [ -n "$bin_path" ] || die "в архиве не найден бинарник newyear-tree"
   BINARY="$bin_path"
 }
+
+TARGET_BIN="$APP_DIR/newyear-tree"
+HISTORY_FILE="$APP_DIR/chat_history.jsonl"
+BIN_SKIPPED=0
+
+installed_ver=""
+if [ -x "$TARGET_BIN" ]; then
+  installed_ver=$("$TARGET_BIN" -version 2>/dev/null | sed -n 's/^newyear-tree \([^ ]*\).*/\1/p' | head -n 1 || true)
+fi
 
 if [ -z "$BINARY" ]; then
   # Локальный запуск из репозитория: готовый бинарник или сборка через go.
@@ -376,16 +400,18 @@ fi
 
 [ -f "$BINARY" ] || die "бинарник не найден: $BINARY"
 
-TARGET_BIN="$APP_DIR/newyear-tree"
 if [ -e "$TARGET_BIN" ] && [ "$BINARY" -ef "$TARGET_BIN" ] 2>/dev/null; then
   chown root:"$APP_GROUP" "$TARGET_BIN"
   chmod 0755 "$TARGET_BIN"
 else
   install -o root -g "$APP_GROUP" -m 0755 "$BINARY" "$TARGET_BIN"
 fi
-printf '+ бинарник установлен: %s\n' "$TARGET_BIN"
+if [ "$BIN_SKIPPED" -eq 1 ]; then
+  printf '+ бинарник уже актуален: %s\n' "$TARGET_BIN"
+else
+  printf '+ бинарник установлен: %s\n' "$TARGET_BIN"
+fi
 
-HISTORY_FILE="$APP_DIR/chat_history.jsonl"
 if [ -f "$HISTORY_FILE" ]; then
   chown "$APP_USER:$APP_GROUP" "$HISTORY_FILE"
 fi

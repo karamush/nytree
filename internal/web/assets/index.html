@@ -15,9 +15,23 @@
       <span class="chat-title">🎄 Чат</span>
       <span class="chat-online" id="online">подключение…</span>
       <span id="unread" class="chat-unread" hidden></span>
+      <button id="modBtn" class="icon-btn" type="button" title="Настройки ёлки" aria-label="Настройки ёлки" hidden>⚙</button>
       <button id="collapseBtn" class="icon-btn" type="button" title="Свернуть чат" aria-label="Свернуть чат">▾</button>
     </div>
     <div class="chat-body">
+      <div id="modPanel" class="mod-panel" hidden>
+        <div class="mod-head">Настройки ёлки <span class="mod-sub">видны всем сразу</span></div>
+        <label class="mod-row"><span>Заголовок окна</span>
+          <input id="modTitle" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="mod-row"><span>Текст под ёлкой</span>
+          <input id="modText" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="mod-checks">
+          <label class="mod-check"><input id="modFireworks" type="checkbox"> Салюты</label>
+          <label class="mod-check"><input id="modCountdown" type="checkbox"> Обратный отсчёт</label>
+        </div>
+      </div>
       <div class="name-row">
         <label for="nameInput">Имя</label>
         <input id="nameInput" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Случайное новогоднее имя">

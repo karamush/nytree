@@ -47,6 +47,7 @@
 
   // Настройки по умолчанию; после подключения заменяются конфигом сервера.
   let vis = {
+    title: 'Новогодняя ёлка',
     text: 'С Новым годом!',
     countdown: false,
     fireworks: false,
@@ -563,6 +564,12 @@
   const headerEl = document.getElementById('dragHandle');
   const unreadEl = document.getElementById('unread');
   const tzTipEl = document.getElementById('tzTip');
+  const modBtn = document.getElementById('modBtn');
+  const modPanel = document.getElementById('modPanel');
+  const modTitle = document.getElementById('modTitle');
+  const modText = document.getElementById('modText');
+  const modFireworks = document.getElementById('modFireworks');
+  const modCountdown = document.getElementById('modCountdown');
 
   const LS_NAME = 'nytree_name';
   const LS_COLLAPSED = 'nytree_chat_collapsed';
@@ -578,7 +585,7 @@
 
   // ---------- Мигание заголовка при новых сообщениях в неактивной вкладке ----------
 
-  const baseTitle = document.title;
+  let baseTitle = document.title;
   let hiddenUnread = 0;
   let titleTimer = null;
   let titleBlinkOn = false;
@@ -854,16 +861,58 @@
     return false;
   }
 
+  // ---------- Настройки ёлки (панель модератора) ----------
+
+  function syncModPanel() {
+    modFireworks.checked = !!vis.fireworks;
+    modCountdown.checked = !!vis.countdown;
+    if (document.activeElement !== modTitle) modTitle.value = vis.title || '';
+    if (document.activeElement !== modText) modText.value = vis.text || '';
+  }
+
+  function applyVisualConfig(cfg) {
+    vis = Object.assign({}, vis, cfg);
+    baseTitle = (vis.title || '').trim() || 'Новогодняя ёлка';
+    if (!titleTimer) document.title = baseTitle;
+    layoutAll();
+    drawFrame();
+    syncModPanel();
+  }
+
+  function sendSettings(settings) {
+    if (!send({ type: 'settings', settings })) {
+      errorEl.textContent = 'Нет соединения с сервером…';
+    }
+  }
+
+  const modDebounce = {};
+  function queueSetting(field, input) {
+    clearTimeout(modDebounce[field]);
+    modDebounce[field] = setTimeout(() => {
+      const settings = {};
+      settings[field] = input.value;
+      sendSettings(settings);
+    }, 300);
+  }
+
+  modBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    modPanel.hidden = !modPanel.hidden;
+    if (!modPanel.hidden) syncModPanel();
+  });
+  modFireworks.addEventListener('change', () => sendSettings({ fireworks: modFireworks.checked }));
+  modCountdown.addEventListener('change', () => sendSettings({ countdown: modCountdown.checked }));
+  modTitle.addEventListener('input', () => queueSetting('title', modTitle));
+  modText.addEventListener('input', () => queueSetting('text', modText));
+
   function handleServer(msg) {
     switch (msg.type) {
       case 'init': {
         myName = msg.name || '';
         isModerator = !!msg.moderator;
-        if (msg.config) {
-          vis = Object.assign({}, vis, msg.config);
-          layoutAll();
-          drawFrame();
-        }
+        modBtn.hidden = !isModerator;
+        if (!isModerator) modPanel.hidden = true;
+        if (msg.config) applyVisualConfig(msg.config);
         const saved = (localStorage.getItem(LS_NAME) || '').trim();
         nameInput.value = saved || myName;
         if (saved && saved !== myName) send({ type: 'name', name: saved });
@@ -895,6 +944,9 @@
         break;
       case 'delete':
         removeMessageById(msg.id);
+        break;
+      case 'settings':
+        if (msg.config) applyVisualConfig(msg.config);
         break;
       case 'name':
         myName = msg.name || myName;

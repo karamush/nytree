@@ -298,6 +298,111 @@ func TestModerationDeleteSyncsAndPersists(t *testing.T) {
 	}
 }
 
+func TestModeratorLiveSettings(t *testing.T) {
+	cfg := testConfig(t, 10)
+	cfg.ModKey = "s3cret"
+	cfg.Title = "Старый заголовок"
+	cfg.Text = "Старый текст"
+	cfg.Fireworks = false
+	cfg.Countdown = false
+	s, err := New(cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.store.Close()
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+
+	nm, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nm.Close()
+	initNM := readUntil(t, nm, "init", nil)
+	if initNM.Config == nil || initNM.Config.Title != "Старый заголовок" || initNM.Config.Text != "Старый текст" {
+		t.Fatalf("начальный конфиг: %+v", initNM.Config)
+	}
+
+	mod, _, err := websocket.DefaultDialer.Dial(wsURL+"?mod=s3cret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mod.Close()
+	readUntil(t, mod, "init", nil)
+
+	// Обычный клиент не может менять настройки.
+	if err := nm.WriteJSON(map[string]any{"type": "settings", "settings": map[string]any{"fireworks": true}}); err != nil {
+		t.Fatal(err)
+	}
+	forbidden := readUntil(t, nm, "error", nil)
+	if forbidden.Code != "forbidden" {
+		t.Errorf("ожидалась ошибка forbidden, получили %+v", forbidden)
+	}
+	if s.hub.clientConfig().Fireworks {
+		t.Error("настройки изменились без прав модератора")
+	}
+
+	// Модератор меняет заголовок, текст, салюты и отсчёт — всем приходит обновление.
+	if err := mod.WriteJSON(map[string]any{
+		"type": "settings",
+		"settings": map[string]any{
+			"title":     "  Новый   заголовок  ",
+			"text":      "С Новым годом, друзья!",
+			"fireworks": true,
+			"countdown": true,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotNM := readUntil(t, nm, "settings", nil)
+	gotMod := readUntil(t, mod, "settings", nil)
+	for _, got := range []serverMsg{gotNM, gotMod} {
+		if got.Config == nil {
+			t.Fatal("в settings нет конфига")
+		}
+		if got.Config.Title != "Новый заголовок" || got.Config.Text != "С Новым годом, друзья!" {
+			t.Errorf("текст/заголовок не обновились: %+v", got.Config)
+		}
+		if !got.Config.Fireworks || !got.Config.Countdown {
+			t.Errorf("салюты/отсчёт не включились: %+v", got.Config)
+		}
+		if got.Config.SpeedMs != 100 || !got.Config.Lights || !got.Config.Star {
+			t.Errorf("остальные настройки потерялись: %+v", got.Config)
+		}
+	}
+
+	// Новый клиент получает актуальные настройки в init.
+	nm2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nm2.Close()
+	init2 := readUntil(t, nm2, "init", nil)
+	if init2.Config == nil || init2.Config.Title != "Новый заголовок" || !init2.Config.Fireworks || !init2.Config.Countdown {
+		t.Errorf("новый клиент получил старые настройки: %+v", init2.Config)
+	}
+
+	// Пустой заголовок возвращается к значению по умолчанию, пустой текст разрешён.
+	nm2.Close()
+	mod2, _, err := websocket.DefaultDialer.Dial(wsURL+"?mod=s3cret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mod2.Close()
+	readUntil(t, mod2, "init", nil)
+	if err := mod2.WriteJSON(map[string]any{
+		"type":     "settings",
+		"settings": map[string]any{"title": "", "text": ""},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleared := readUntil(t, nm, "settings", nil)
+	if cleared.Config == nil || cleared.Config.Title != "Новогодняя ёлка" || cleared.Config.Text != "" {
+		t.Errorf("сброс заголовка/текста: %+v", cleared.Config)
+	}
+}
+
 func TestModerationDisabledWithoutServerKey(t *testing.T) {
 	s, err := New(testConfig(t, 10), discardLogger()) // ModKey пуст
 	if err != nil {

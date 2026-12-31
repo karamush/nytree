@@ -9,6 +9,7 @@ import (
 
 // Config — все параметры запуска.
 type Config struct {
+	Title         string
 	Text          string
 	Speed         time.Duration
 	Snow          int
@@ -36,6 +37,7 @@ type Config struct {
 // Default возвращает настройки по умолчанию.
 func Default() Config {
 	return Config{
+		Title:         "Новогодняя ёлка",
 		Text:          "С Новым годом!",
 		Speed:         100 * time.Millisecond,
 		Snow:          64,
@@ -60,6 +62,7 @@ func Default() Config {
 func Parse(args []string) (Config, error) {
 	cfg := Default()
 	fs := flag.NewFlagSet("newyear-tree", flag.ContinueOnError)
+	fs.StringVar(&cfg.Title, "title", cfg.Title, "заголовок окна (вкладки браузера или окна терминала)")
 	fs.StringVar(&cfg.Text, "text", cfg.Text, "текст под ёлкой")
 	fs.DurationVar(&cfg.Speed, "speed", cfg.Speed, "интервал кадра (например 100ms, 50ms, 1s)")
 	fs.IntVar(&cfg.Snow, "snow", cfg.Snow, "плотность снега (частиц на экран 80×24, 0 — выключить)")
@@ -107,6 +110,9 @@ func Parse(args []string) (Config, error) {
 func (c *Config) Validate() error {
 	if c.Speed < 10*time.Millisecond {
 		return fmt.Errorf("speed слишком маленький: %v (минимум 10ms)", c.Speed)
+	}
+	if c.Title == "" {
+		c.Title = "Новогодняя ёлка"
 	}
 	if c.Height < 0 {
 		return fmt.Errorf("height не может быть отрицательной: %d (0 — на всю высоту окна)", c.Height)

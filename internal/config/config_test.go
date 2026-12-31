@@ -48,6 +48,24 @@ func TestWebDefaultsAndFlags(t *testing.T) {
 	if def.Addr != ":8080" || def.HistoryFile != "chat_history.jsonl" || def.ChatRate != 10 || def.ModKey != "" {
 		t.Errorf("неожиданные значения по умолчанию: addr=%q history=%q rate=%d modKey=%q", def.Addr, def.HistoryFile, def.ChatRate, def.ModKey)
 	}
+	if def.Title != "Новогодняя ёлка" {
+		t.Errorf("заголовок по умолчанию = %q", def.Title)
+	}
+
+	titled, err := Parse([]string{"-title", "Моя ёлка", "-text", "Привет"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if titled.Title != "Моя ёлка" || titled.Text != "Привет" {
+		t.Errorf("флаги -title/-text не разобрались: %+v", titled)
+	}
+	emptyTitle, err := Parse([]string{"-title", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyTitle.Title != "Новогодняя ёлка" {
+		t.Errorf("пустой -title должен заменяться значением по умолчанию, получили %q", emptyTitle.Title)
+	}
 
 	if _, err := Parse([]string{"-web", "-chat-rate", "0"}); err == nil {
 		t.Error("ожидалась ошибка при chat-rate=0")

@@ -67,9 +67,9 @@ func New(cfg config.Config) *Model {
 	return m
 }
 
-// Init запускает тик анимации.
+// Init запускает тик анимации и задаёт заголовок окна терминала.
 func (m *Model) Init() tea.Cmd {
-	return m.tick()
+	return tea.Batch(m.tick(), tea.SetWindowTitle(m.cfg.Title))
 }
 
 func (m *Model) tick() tea.Cmd {

@@ -21,13 +21,17 @@ const (
 	chatWindow       = time.Minute
 	maxChatRunes     = 300
 	maxNameRunes     = 24
+	maxTitleRunes    = 80
+	maxTextRunes     = 200
 	historySendLimit = 100
+	defaultTitle     = "Новогодняя ёлка"
 )
 
 // clientConfig — визуальные настройки, которые сервер передаёт браузеру.
 // Сама анимация (ёлка, снег, салюты) у каждого браузера своя и по WS не
-// синхронизируется.
+// синхронизируется; синхронизируются только эти настройки.
 type clientConfig struct {
+	Title         string `json:"title"`
 	Text          string `json:"text"`
 	Countdown     bool   `json:"countdown"`
 	Fireworks     bool   `json:"fireworks"`
@@ -39,6 +43,14 @@ type clientConfig struct {
 	Blink         int    `json:"blink"`
 	SpeedMs       int    `json:"speedMs"`
 	Height        int    `json:"height"`
+}
+
+// settingsUpdate — частичное обновление визуальных настроек от модератора.
+type settingsUpdate struct {
+	Title     *string `json:"title"`
+	Text      *string `json:"text"`
+	Fireworks *bool   `json:"fireworks"`
+	Countdown *bool   `json:"countdown"`
 }
 
 type serverMsg struct {
@@ -58,10 +70,11 @@ type serverMsg struct {
 }
 
 type clientMsg struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-	Name string `json:"name"`
-	ID   string `json:"id"`
+	Type     string          `json:"type"`
+	Text     string          `json:"text"`
+	Name     string          `json:"name"`
+	ID       string          `json:"id"`
+	Settings *settingsUpdate `json:"settings"`
 	// Часовой пояс автора сообщения (присылает браузер).
 	Offset *int   `json:"offset"`
 	Zone   string `json:"zone"`
@@ -77,7 +90,40 @@ type Hub struct {
 	clients map[*Client]struct{}
 	rng     *rand.Rand
 
+	// Текущие визуальные настройки (меняются модератором на лету).
+	cfgMu  sync.RWMutex
+	visual clientConfig
+
 	upgrader websocket.Upgrader
+}
+
+func makeVisualConfig(cfg config.Config) clientConfig {
+	ms := int(cfg.Speed / time.Millisecond)
+	if ms <= 0 {
+		ms = 100
+	}
+	title := cfg.Title
+	if title == "" {
+		title = defaultTitle
+	}
+	blink := cfg.Blink
+	if blink < 1 {
+		blink = 2
+	}
+	return clientConfig{
+		Title:         title,
+		Text:          cfg.Text,
+		Countdown:     cfg.Countdown,
+		Fireworks:     cfg.Fireworks,
+		Snow:          cfg.Snow,
+		Lights:        cfg.Lights,
+		Ornaments:     cfg.Ornaments,
+		OrnamentChars: cfg.OrnamentChars,
+		Star:          cfg.Star,
+		Blink:         blink,
+		SpeedMs:       ms,
+		Height:        cfg.Height,
+	}
 }
 
 func newHub(cfg config.Config, store *Store, logger *log.Logger) *Hub {
@@ -87,6 +133,7 @@ func newHub(cfg config.Config, store *Store, logger *log.Logger) *Hub {
 		logger:  logger,
 		clients: make(map[*Client]struct{}),
 		rng:     rand.New(rand.NewSource(time.Now().UnixNano())),
+		visual:  makeVisualConfig(cfg),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 4096,
@@ -167,23 +214,10 @@ func (h *Hub) uniqueNameLocked() string {
 }
 
 func (h *Hub) clientConfig() *clientConfig {
-	ms := int(h.cfg.Speed / time.Millisecond)
-	if ms <= 0 {
-		ms = 100
-	}
-	return &clientConfig{
-		Text:          h.cfg.Text,
-		Countdown:     h.cfg.Countdown,
-		Fireworks:     h.cfg.Fireworks,
-		Snow:          h.cfg.Snow,
-		Lights:        h.cfg.Lights,
-		Ornaments:     h.cfg.Ornaments,
-		OrnamentChars: h.cfg.OrnamentChars,
-		Star:          h.cfg.Star,
-		Blink:         h.cfg.Blink,
-		SpeedMs:       ms,
-		Height:        h.cfg.Height,
-	}
+	h.cfgMu.RLock()
+	defer h.cfgMu.RUnlock()
+	c := h.visual
+	return &c
 }
 
 func (h *Hub) add(c *Client) (string, int) {
@@ -286,6 +320,8 @@ func (c *Client) readPump() {
 			c.handleChat(m.Text, m.Offset, m.Zone)
 		case "delete":
 			c.handleDelete(m.ID)
+		case "settings":
+			c.handleSettings(m.Settings)
 		}
 	}
 }
@@ -393,6 +429,66 @@ func (c *Client) handleDelete(id string) {
 	}
 	c.hub.broadcast(serverMsg{Type: "delete", ID: id})
 	c.hub.logger.Printf("[chat] %s удалил сообщение «%s» (автор: %s)", c.name, removed.Text, removed.Name)
+}
+
+// handleSettings меняет визуальные настройки на лету (только модератор) и
+// рассылает обновлённый конфиг всем клиентам.
+func (c *Client) handleSettings(u *settingsUpdate) {
+	if u == nil {
+		return
+	}
+	if !c.moderator {
+		c.enqueue(serverMsg{
+			Type:  "error",
+			Code:  "forbidden",
+			Error: "Менять настройки может только модератор.",
+		})
+		c.hub.logger.Printf("[web] %s попытался изменить настройки без прав модератора", c.name)
+		return
+	}
+
+	var changed []string
+	c.hub.cfgMu.Lock()
+	if u.Title != nil {
+		title := cleanText(*u.Title, maxTitleRunes)
+		if title == "" {
+			title = defaultTitle
+		}
+		if c.hub.visual.Title != title {
+			c.hub.visual.Title = title
+			changed = append(changed, fmt.Sprintf("заголовок «%s»", title))
+		}
+	}
+	if u.Text != nil {
+		text := cleanText(*u.Text, maxTextRunes)
+		if c.hub.visual.Text != text {
+			c.hub.visual.Text = text
+			changed = append(changed, fmt.Sprintf("текст «%s»", text))
+		}
+	}
+	if u.Fireworks != nil && c.hub.visual.Fireworks != *u.Fireworks {
+		c.hub.visual.Fireworks = *u.Fireworks
+		changed = append(changed, "салюты "+onOff(*u.Fireworks))
+	}
+	if u.Countdown != nil && c.hub.visual.Countdown != *u.Countdown {
+		c.hub.visual.Countdown = *u.Countdown
+		changed = append(changed, "отсчёт "+onOff(*u.Countdown))
+	}
+	cfg := c.hub.visual
+	c.hub.cfgMu.Unlock()
+
+	if len(changed) == 0 {
+		return
+	}
+	c.hub.broadcast(serverMsg{Type: "settings", Config: &cfg})
+	c.hub.logger.Printf("[web] %s изменил настройки: %s", c.name, strings.Join(changed, ", "))
+}
+
+func onOff(v bool) string {
+	if v {
+		return "вкл"
+	}
+	return "выкл"
 }
 
 // cleanZone проверяет IANA-название часового пояса: допускаются только
