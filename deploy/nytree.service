@@ -8,9 +8,9 @@ Type=simple
 User=nytree
 Group=nytree
 WorkingDirectory=/home/nytree/app
-ExecStart=/home/nytree/app/newyear-tree -web -addr localhost:64765 -history /home/nytree/app/chat_history.jsonl
-# Модерация чата включается секретным ключом (ссылка для модератора: ?mod=ключ):
-# ExecStart=/home/nytree/app/newyear-tree -web -addr localhost:64765 -history /home/nytree/app/chat_history.jsonl -mod-key ВАШ_СЕКРЕТ
+ExecStart=/home/nytree/app/newyear-tree -web -addr localhost:64765 -history /home/nytree/app/chat_history.jsonl -title "Новогодняя ёлка от karamush" -text "С праздничком! СЧАСТЬЯ, ЗДОРОВЬЯ :D" -countdown
+# Для модерации чата добавьте в ExecStart флаг -mod-key <секрет>
+# (ссылку модератора открывайте как ?mod=<секрет>; install.sh генерирует ключ сам).
 Restart=on-failure
 RestartSec=3
 

@@ -17,14 +17,20 @@ MOD_KEY=""
 BINARY=""
 ASSUME_YES=0
 FORCE=0
+EXTRA_FLAGS=""
 
 USER_SET=0
 GROUP_SET=0
 ADDR_SET=0
 DIR_SET=0
 MODKEY_SET=0
+EXTRA_SET=0
 
 REPO_URL="https://github.com/karamush/nytree"
+
+# Флаги, которые установщик добавляет сервису по умолчанию. Пользовательские
+# флаги (после --) идут следом и могут переопределить эти значения.
+DEFAULT_APP_FLAGS='-title "Новогодняя ёлка от karamush" -text "С праздничком! СЧАСТЬЯ, ЗДОРОВЬЯ :D" -countdown'
 
 die() {
   printf 'Ошибка: %s\n' "$*" >&2
@@ -54,14 +60,22 @@ usage() {
 создаёт системного пользователя и группу, каталог приложения, ставит бинарник
 (из локального репозитория или из последнего GitHub Release), unit-файл,
 включает и запускает сервис. В интерактивном терминале спрашивает параметры
-(Enter — значение по умолчанию).
+(Enter — оставить текущее значение).
+
+По умолчанию сервис запускается с флагами:
+  $DEFAULT_APP_FLAGS
+и случайно сгенерированным ключом модерации.
+
+Параметры предыдущей установки сохраняются в <каталог приложения>/install.conf
+и подхватываются при повторном запуске; явно переданные опции их переопределяют.
 
 Опции:
   -b, --binary PATH   путь к готовому бинарнику newyear-tree
                       (по умолчанию: из репозитория, сборка через go или
                       скачивание последнего релиза с GitHub)
   -a, --addr ADDR     адрес прослушивания (по умолчанию: localhost:64765)
-  -m, --mod-key KEY   ключ модерации чата; 'auto' — сгенерировать случайный
+  -m, --mod-key KEY   ключ модерации чата; по умолчанию генерируется случайный,
+                      'auto' — сгенерировать новый, '' (пусто) — выключить
                       (допустимы латинские буквы, цифры и . _ ~ + = / -)
   -u, --user NAME     системный пользователь сервиса (по умолчанию: nytree)
   -g, --group NAME    группа сервиса (по умолчанию совпадает с пользователем)
@@ -69,17 +83,24 @@ usage() {
   -y, --yes           не задавать вопросов (использовать флаги и умолчания)
   -f, --force         переустановить бинарник, даже если версия уже последняя
   -h, --help          показать эту справку
+  --                  все оставшиеся аргументы передать newyear-tree как доп.
+                      флаги (например: -- -text "С Новым годом!" -fireworks);
+                      они идут после флагов по умолчанию (переопределяют их)
+                      и сохраняются для следующих запусков. '--' без аргументов
+                      очищает сохранённые доп. флаги.
 
 Примеры:
   sudo ./deploy/install.sh
   curl -fsSL $REPO_URL/raw/main/deploy/install.sh | sudo sh
   curl -fsSL $REPO_URL/raw/main/deploy/install.sh | sudo sh -s -- -y -a localhost:64765 -m auto
+  curl -fsSL $REPO_URL/raw/main/deploy/install.sh | sudo sh -s -- -y -- -text "С Новым годом!" -countdown -fireworks
 EOF
 }
 
-# Справку показываем без запроса прав root.
+# Справку показываем без запроса прав root (но не трогаем аргументы после --).
 for arg in "$@"; do
   case "$arg" in
+    --) break ;;
     -h|--help) usage; exit 0 ;;
   esac
 done
@@ -96,6 +117,15 @@ validate_values() {
   if [ -n "$MOD_KEY" ] && [ "$MOD_KEY" != "auto" ] && ! is_valid "$MOD_KEY" '^[A-Za-z0-9._~+=/-]+$'; then
     die "недопустимые символы в mod-key (можно латинские буквы, цифры и . _ ~ + = / -)"
   fi
+}
+
+# Экранирует аргумент для строки ExecStart в systemd-юните.
+unit_quote() {
+  escaped=$(printf '%s' "$1" | sed -e 's/%/%%/g' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/$$/g')
+  case "$escaped" in
+    ''|*[!A-Za-z0-9_@:,./+=~-]*) printf '"%s"' "$escaped" ;;
+    *) printf '%s' "$escaped" ;;
+  esac
 }
 
 # Разбираем аргументы до запроса прав root, чтобы ошибки в опциях были видны сразу.
@@ -125,6 +155,20 @@ while [ $# -gt 0 ]; do
       FORCE=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
+    --)
+      shift
+      EXTRA_SET=1
+      EXTRA_FLAGS=""
+      while [ $# -gt 0 ]; do
+        piece="$(unit_quote "$1")"
+        if [ -z "$EXTRA_FLAGS" ]; then
+          EXTRA_FLAGS="$piece"
+        else
+          EXTRA_FLAGS="$EXTRA_FLAGS $piece"
+        fi
+        shift
+      done
+      ;;
     *)
       printf 'Неизвестная опция: %s\n' "$1" >&2
       usage >&2
@@ -159,6 +203,43 @@ if [ "$(id -u)" -ne 0 ]; then
   die "запустите скрипт от root (через sudo)"
 fi
 
+# ---- Параметры предыдущей установки ----
+
+STATE_FILE="$APP_DIR/install.conf"
+saved_user=""
+saved_group=""
+saved_addr=""
+saved_modkey=""
+saved_modkey_present=0
+saved_extra=""
+
+if [ -f "$STATE_FILE" ]; then
+  state_get() {
+    sed -n "s/^$1=//p" "$STATE_FILE" | head -n 1
+  }
+  saved_user="$(state_get APP_USER)"
+  saved_group="$(state_get APP_GROUP)"
+  saved_addr="$(state_get LISTEN_ADDR)"
+  if grep -q '^MOD_KEY=' "$STATE_FILE" 2>/dev/null; then
+    saved_modkey_present=1
+    saved_modkey="$(state_get MOD_KEY)"
+  fi
+  saved_extra="$(state_get EXTRA_FLAGS)"
+
+  if [ "$USER_SET" -eq 0 ] && [ -n "$saved_user" ]; then
+    APP_USER="$saved_user"
+  fi
+  if [ "$ADDR_SET" -eq 0 ] && [ -n "$saved_addr" ]; then
+    LISTEN_ADDR="$saved_addr"
+  fi
+  if [ "$MODKEY_SET" -eq 0 ] && [ "$saved_modkey_present" -eq 1 ]; then
+    MOD_KEY="$saved_modkey"
+  fi
+  if [ "$EXTRA_SET" -eq 0 ]; then
+    EXTRA_FLAGS="$saved_extra"
+  fi
+fi
+
 # ---- Интерактивные вопросы (через /dev/tty, чтобы работало при curl | sh) ----
 
 generate_mod_key() {
@@ -182,19 +263,39 @@ ask() {
 }
 
 ask_mod_key() {
-  printf 'Секретный ключ модерации (Enter — выключить, auto — сгенерировать): ' >/dev/tty
+  current_key="$MOD_KEY"
+  if [ -n "$current_key" ]; then
+    printf 'Секретный ключ модерации (Enter — оставить текущий, - — выключить, auto — сгенерировать новый): ' >/dev/tty
+  elif [ "$saved_modkey_present" -eq 1 ]; then
+    printf 'Секретный ключ модерации (Enter — оставить без модерации, auto — сгенерировать): ' >/dev/tty
+  else
+    printf 'Секретный ключ модерации (Enter — сгенерировать ключ, - — без модерации): ' >/dev/tty
+  fi
   if command -v stty >/dev/null 2>&1; then
     stty -echo </dev/tty 2>/dev/null || true
   fi
-  if IFS= read -r MOD_KEY </dev/tty; then :; else MOD_KEY=""; fi
+  if IFS= read -r answer_key </dev/tty; then :; else answer_key=""; fi
   if command -v stty >/dev/null 2>&1; then
     stty echo </dev/tty 2>/dev/null || true
   fi
   printf '\n' >/dev/tty
+  if [ -z "$answer_key" ]; then
+    if [ -n "$current_key" ]; then
+      MOD_KEY="$current_key"
+    elif [ "$saved_modkey_present" -eq 1 ]; then
+      MOD_KEY=""
+    else
+      MOD_KEY="auto"
+    fi
+  elif [ "$answer_key" = "-" ]; then
+    MOD_KEY=""
+  else
+    MOD_KEY="$answer_key"
+  fi
 }
 
 if [ "$ASSUME_YES" -eq 0 ] && ( : </dev/tty ) 2>/dev/null; then
-  printf 'Установка newyear-tree (веб-режим). Enter — оставить значение по умолчанию.\n' >/dev/tty
+  printf 'Установка newyear-tree (веб-режим). Enter — оставить текущее значение.\n' >/dev/tty
   if [ "$ADDR_SET" -eq 0 ]; then
     ask "Адрес (host:port)" "$LISTEN_ADDR"
     LISTEN_ADDR="$ASK_RESULT"
@@ -204,7 +305,11 @@ if [ "$ASSUME_YES" -eq 0 ] && ( : </dev/tty ) 2>/dev/null; then
     APP_USER="$ASK_RESULT"
   fi
   if [ "$GROUP_SET" -eq 0 ]; then
-    ask "Группа сервиса" "$APP_USER"
+    group_default="$APP_USER"
+    if [ "$USER_SET" -eq 0 ] && [ -n "$saved_group" ] && [ "$APP_USER" = "$saved_user" ]; then
+      group_default="$saved_group"
+    fi
+    ask "Группа сервиса" "$group_default"
     APP_GROUP="$ASK_RESULT"
     GROUP_SET=1
   fi
@@ -214,11 +319,21 @@ if [ "$ASSUME_YES" -eq 0 ] && ( : </dev/tty ) 2>/dev/null; then
   fi
   if [ "$MODKEY_SET" -eq 0 ]; then
     ask_mod_key
+    MODKEY_SET=1
   fi
 fi
 
 if [ "$GROUP_SET" -eq 0 ]; then
-  APP_GROUP="$APP_USER"
+  if [ "$USER_SET" -eq 0 ] && [ -n "$saved_group" ] && [ -n "$saved_user" ] && [ "$APP_USER" = "$saved_user" ]; then
+    APP_GROUP="$saved_group"
+  else
+    APP_GROUP="$APP_USER"
+  fi
+fi
+# По умолчанию ключ модерации генерируется при первой установке; сохранённый
+# ключ (в том числе пустой — сознательно выключенный) при обновлении остаётся.
+if [ "$MODKEY_SET" -eq 0 ] && [ "$saved_modkey_present" -eq 0 ]; then
+  MOD_KEY="auto"
 fi
 if [ "$MOD_KEY" = "auto" ]; then
   MOD_KEY="$(generate_mod_key)"
@@ -422,6 +537,10 @@ MOD_FLAG=""
 if [ -n "$MOD_KEY" ]; then
   MOD_FLAG=" -mod-key $MOD_KEY"
 fi
+EXTRA_SUFFIX=""
+if [ -n "$EXTRA_FLAGS" ]; then
+  EXTRA_SUFFIX=" $EXTRA_FLAGS"
+fi
 
 cat > "$TMP_DIR/nytree.service" <<EOF
 [Unit]
@@ -434,7 +553,7 @@ Type=simple
 User=$APP_USER
 Group=$APP_GROUP
 WorkingDirectory=$APP_DIR
-ExecStart=$TARGET_BIN -web -addr $LISTEN_ADDR -history $HISTORY_FILE$MOD_FLAG
+ExecStart=$TARGET_BIN -web -addr $LISTEN_ADDR -history $HISTORY_FILE$MOD_FLAG $DEFAULT_APP_FLAGS$EXTRA_SUFFIX
 Restart=on-failure
 RestartSec=3
 
@@ -478,6 +597,20 @@ if [ "$active" -ne 1 ]; then
   journalctl -u "${SERVICE_NAME}.service" -n 30 --no-pager >&2 || true
   exit 1
 fi
+
+# ---- Сохраняем параметры для следующих запусков/обновлений ----
+
+{
+  printf '# Параметры установки newyear-tree (используются deploy/install.sh)\n'
+  printf 'APP_USER=%s\n' "$APP_USER"
+  printf 'APP_GROUP=%s\n' "$APP_GROUP"
+  printf 'LISTEN_ADDR=%s\n' "$LISTEN_ADDR"
+  printf 'MOD_KEY=%s\n' "$MOD_KEY"
+  printf 'EXTRA_FLAGS=%s\n' "$EXTRA_FLAGS"
+} > "$STATE_FILE"
+chown root:root "$STATE_FILE" 2>/dev/null || true
+chmod 0600 "$STATE_FILE"
+printf '+ параметры установки сохранены: %s\n' "$STATE_FILE"
 
 # ---- Проверка, что ёлка отвечает ----
 
@@ -528,8 +661,13 @@ if [ -n "$MOD_KEY" ]; then
   printf '  ключ:         %s\n' "$MOD_KEY"
   printf '  ссылка мод.:  %s?mod=%s\n' "$URL" "$MOD_KEY"
 else
-  printf '  модерация:    выключена (добавьте -mod-key или переустановите с -m auto)\n'
+  printf '  модерация:    выключена (-m auto включит и сгенерирует ключ)\n'
 fi
+printf '  флаги:        %s\n' "$DEFAULT_APP_FLAGS"
+if [ -n "$EXTRA_FLAGS" ]; then
+  printf '  доп. флаги:   %s\n' "$EXTRA_FLAGS"
+fi
+printf '  параметры:    %s\n' "$STATE_FILE"
 printf '\n'
 if [ "$healthy" -eq 1 ]; then
   printf 'Проверка: %s отвечает.\n' "$URL"
