@@ -1,0 +1,26 @@
+[Unit]
+Description=New Year Tree (web)
+Documentation=https://github.com/karamush/nytree
+After=network.target
+
+[Service]
+Type=simple
+User=nytree
+Group=nytree
+WorkingDirectory=/home/nytree/app
+ExecStart=/home/nytree/app/newyear-tree -web -addr localhost:64765 -history /home/nytree/app/chat_history.jsonl
+# Модерация чата включается секретным ключом (ссылка для модератора: ?mod=ключ):
+# ExecStart=/home/nytree/app/newyear-tree -web -addr localhost:64765 -history /home/nytree/app/chat_history.jsonl -mod-key ВАШ_СЕКРЕТ
+Restart=on-failure
+RestartSec=3
+
+# Ограничения прав: /home доступен только на чтение, запись — лишь в каталог приложения
+# (там лежит бинарник и файл истории чата).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/nytree/app
+
+[Install]
+WantedBy=multi-user.target

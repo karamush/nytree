@@ -120,6 +120,26 @@ goreleaser release --clean --snapshot
 В веб-режиме в stdout пишется лог подключений, отключений, смены имён и сообщений чата.
 TUI и веб-режим взаимоисключающие: `-web` отключает TUI, `-tui` — веб; по умолчанию TUI.
 
+### systemd
+
+Пример сервиса лежит в [`deploy/nytree.service`](deploy/nytree.service): бинарник в
+`/home/nytree/app/`, пользователь и группа `nytree`, веб-режим на `localhost:64765`,
+история чата в `/home/nytree/app/chat_history.jsonl`.
+
+```bash
+sudo useradd --system --user-group --home-dir /home/nytree --shell /usr/sbin/nologin nytree
+sudo install -d -o nytree -g nytree /home/nytree/app
+sudo install -o nytree -g nytree -m 0755 newyear-tree /home/nytree/app/newyear-tree
+sudo cp deploy/nytree.service /etc/systemd/system/nytree.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now nytree
+```
+
+Сервис слушает только `127.0.0.1:64765`; наружу его обычно отдают через
+reverse proxy (nginx/Caddy) с HTTPS. Для модерации добавьте в `ExecStart` флаг
+`-mod-key <секрет>` (см. закомментированную строку в юните) и открывайте чат
+модератором по `https://<домен>/?mod=<секрет>`.
+
 ## Блокировка засыпания экрана
 
 По умолчанию приложение запускает дочерний процесс
