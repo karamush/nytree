@@ -19,6 +19,22 @@
 [GitHub Releases](https://github.com/karamush/nytree/releases) — их собирает
 GoReleaser по тегу `v*`.
 
+Установка на сервер одной командой (systemd-сервис в веб-режиме на
+`localhost:64765`, пользователь `nytree`, каталог `/home/nytree/app`):
+
+```bash
+# интерактивно: спросит адрес, пользователя, группу, каталог и ключ модерации
+curl -fsSL https://raw.githubusercontent.com/karamush/nytree/main/deploy/install.sh | sudo sh
+
+# без вопросов, всё по умолчанию
+curl -fsSL https://raw.githubusercontent.com/karamush/nytree/main/deploy/install.sh | sudo sh -s -- -y
+
+# свой адрес и автоматически сгенерированный ключ модерации
+curl -fsSL https://raw.githubusercontent.com/karamush/nytree/main/deploy/install.sh | sudo sh -s -- -y -a localhost:64765 -m auto
+```
+
+Подробнее про скрипт и ручную установку — в разделе [systemd](#systemd).
+
 Сборка из исходников:
 
 ```bash
@@ -122,23 +138,45 @@ TUI и веб-режим взаимоисключающие: `-web` отключ
 
 ### systemd
 
-Пример сервиса лежит в [`deploy/nytree.service`](deploy/nytree.service): бинарник в
-`/home/nytree/app/`, пользователь и группа `nytree`, веб-режим на `localhost:64765`,
-история чата в `/home/nytree/app/chat_history.jsonl`.
+Установка одной командой (скрипт на POSIX `sh`, работает и через `curl | sh`):
 
 ```bash
-sudo useradd --system --user-group --home-dir /home/nytree --shell /usr/sbin/nologin nytree
-sudo install -d -o nytree -g nytree /home/nytree/app
-sudo install -o nytree -g nytree -m 0755 newyear-tree /home/nytree/app/newyear-tree
-sudo cp deploy/nytree.service /etc/systemd/system/nytree.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now nytree
+curl -fsSL https://raw.githubusercontent.com/karamush/nytree/main/deploy/install.sh | sudo sh
 ```
 
+В интерактивном терминале скрипт спросит адрес, пользователя, группу, каталог
+и ключ модерации (Enter — значения по умолчанию; для ключа `auto` — сгенерировать
+случайный). Без вопросов и с параметрами:
+
+```bash
+# всё по умолчанию: nytree, /home/nytree/app, localhost:64765, без модерации
+curl -fsSL https://raw.githubusercontent.com/karamush/nytree/main/deploy/install.sh | sudo sh -s -- -y
+
+# свой адрес и автоматически сгенерированный ключ модерации
+curl -fsSL https://raw.githubusercontent.com/karamush/nytree/main/deploy/install.sh | sudo sh -s -- -y -a localhost:64765 -m auto
+
+# локально из репозитория
+sudo ./deploy/install.sh
+```
+
+Скрипт [`deploy/install.sh`](deploy/install.sh) идемпотентно создаёт системного
+пользователя и группу `nytree`, каталог `/home/nytree/app`, ставит бинарник
+(из локального репозитория/через `go build` или скачивает последний GitHub Release
+с проверкой `checksums.txt`), генерирует unit-файл (как в
+[`deploy/nytree.service`](deploy/nytree.service)) в `/etc/systemd/system/`,
+включает и запускает `nytree.service`, затем проверяет, что ёлка отвечает.
+Опции: `-b/--binary`, `-a/--addr`, `-m/--mod-key` (или `auto`), `-u/--user`,
+`-g/--group`, `-d/--dir`, `-y/--yes`, `-h/--help`. Ключ `-m/--mod-key`
+должен состоять из латинских букв, цифр и символов `. _ ~ + = / -`.
+
+Unit-файл можно поставить и вручную: бинарник в `/home/nytree/app/`, пользователь
+и группа `nytree`, веб-режим на `localhost:64765`, история чата в
+`/home/nytree/app/chat_history.jsonl`.
+
 Сервис слушает только `127.0.0.1:64765`; наружу его обычно отдают через
-reverse proxy (nginx/Caddy) с HTTPS. Для модерации добавьте в `ExecStart` флаг
-`-mod-key <секрет>` (см. закомментированную строку в юните) и открывайте чат
-модератором по `https://<домен>/?mod=<секрет>`.
+reverse proxy (nginx/Caddy) с HTTPS. Для модерации используется флаг
+`-mod-key <секрет>` (скрипт добавляет его сам при `-m`), ссылка модератора —
+`https://<домен>/?mod=<секрет>`.
 
 ## Блокировка засыпания экрана
 
