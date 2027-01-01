@@ -20,6 +20,7 @@ import (
 const (
 	chatWindow        = time.Minute
 	maxChatRunes      = 300
+	maxQuoteRunes     = 120
 	maxNameRunes      = 24
 	maxTitleRunes     = 80
 	maxTextRunes      = 200
@@ -76,6 +77,14 @@ type serverMsg struct {
 	HasMore    bool          `json:"hasMore,omitempty"`
 }
 
+// clientReply — ссылка на сообщение, на которое отвечают. Text — выделенный
+// пользователем фрагмент; если он пуст, сервер сам берёт сокращённое начало
+// исходного сообщения.
+type clientReply struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
 type clientMsg struct {
 	Type     string          `json:"type"`
 	Text     string          `json:"text"`
@@ -84,6 +93,7 @@ type clientMsg struct {
 	Before   string          `json:"before"`
 	VoiceID  string          `json:"voiceId"`
 	Settings *settingsUpdate `json:"settings"`
+	Reply    *clientReply    `json:"reply"`
 	// Часовой пояс автора сообщения (присылает браузер).
 	Offset *int   `json:"offset"`
 	Zone   string `json:"zone"`
@@ -344,7 +354,7 @@ func (c *Client) readPump() {
 		case "name":
 			c.handleName(m.Name)
 		case "chat":
-			c.handleChat(m.Text, m.Offset, m.Zone, m.VoiceID)
+			c.handleChat(m.Text, m.Offset, m.Zone, m.VoiceID, m.Reply)
 		case "history":
 			c.handleHistory(m.Before)
 		case "delete":
@@ -408,7 +418,7 @@ func (c *Client) handleHistory(before string) {
 	})
 }
 
-func (c *Client) handleChat(raw string, offset *int, zone, voiceID string) {
+func (c *Client) handleChat(raw string, offset *int, zone, voiceID string, reply *clientReply) {
 	text := cleanText(raw, maxChatRunes)
 	voiceID = strings.TrimSpace(voiceID)
 	if text == "" && voiceID == "" {
@@ -453,7 +463,8 @@ func (c *Client) handleChat(raw string, offset *int, zone, voiceID string) {
 	msg := Message{
 		ID: newMessageID(), TS: time.Now(), Name: c.name, Text: text,
 		Voice: voice, TZOffset: tzOffset, TZ: tz,
-		IP: c.remote, UA: c.userAgent,
+		Reply: makeReplyRef(c.hub.store, reply),
+		IP:    c.remote, UA: c.userAgent,
 	}
 	if err := c.hub.store.Append(msg); err != nil {
 		c.hub.logger.Printf("[chat] ошибка записи истории: %v", err)
@@ -585,6 +596,46 @@ func cleanZone(s string) string {
 		}
 	}
 	return s
+}
+
+// makeReplyRef проверяет ссылку на исходное сообщение и формирует цитату:
+// выделенный фрагмент, если он передан, иначе сокращённое начало сообщения.
+func makeReplyRef(store *Store, r *clientReply) *ReplyRef {
+	if r == nil {
+		return nil
+	}
+	id := strings.TrimSpace(r.ID)
+	if id == "" {
+		return nil
+	}
+	orig, ok := store.Get(id)
+	if !ok {
+		return nil
+	}
+	quote := cleanText(r.Text, maxQuoteRunes+1)
+	if quote != "" {
+		quote = truncateRunes(quote, maxQuoteRunes)
+	} else if orig.Text != "" {
+		quote = truncateRunes(orig.Text, maxQuoteRunes)
+	} else if orig.Voice != nil {
+		quote = "🎤 Голосовое сообщение"
+	}
+	return &ReplyRef{ID: orig.ID, Name: orig.Name, Text: quote}
+}
+
+// truncateRunes обрезает строку до max рун, добавляя многоточие.
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if max <= 0 {
+		return ""
+	}
+	if len(r) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+	return string(r[:max-1]) + "…"
 }
 
 // cleanText схлопывает пробелы/переводы строк, убирает управляющие символы и

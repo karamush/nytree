@@ -76,6 +76,95 @@ func TestHistoryPaginationAndTotal(t *testing.T) {
 	}
 }
 
+func TestReplyQuoteAndStoreGet(t *testing.T) {
+	cfg := testConfig(t, 100)
+	s, err := New(cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.store.Close()
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	readUntil(t, c, "init", nil)
+
+	longText := strings.Repeat("абвгд", 40)
+	if err := c.WriteJSON(map[string]any{"type": "chat", "text": longText}); err != nil {
+		t.Fatal(err)
+	}
+	first := readUntil(t, c, "chat", nil)
+	if first.Message == nil || first.Message.ID == "" {
+		t.Fatalf("исходное сообщение не получено: %+v", first.Message)
+	}
+	id := first.Message.ID
+
+	// Ответ с выделенным фрагментом.
+	if err := c.WriteJSON(map[string]any{
+		"type":  "chat",
+		"text":  "ответ",
+		"reply": map[string]any{"id": id, "text": "  выделенный   фрагмент "},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ans := readUntil(t, c, "chat", nil)
+	if ans.Message == nil || ans.Message.Reply == nil {
+		t.Fatalf("ответ без цитаты: %+v", ans.Message)
+	}
+	if ans.Message.Reply.ID != id || ans.Message.Reply.Name != first.Message.Name ||
+		ans.Message.Reply.Text != "выделенный фрагмент" {
+		t.Errorf("цитата выделенного фрагмента: %+v", ans.Message.Reply)
+	}
+
+	// Ответ без выделения — сокращённое начало исходного сообщения.
+	if err := c.WriteJSON(map[string]any{
+		"type":  "chat",
+		"text":  "ответ целиком",
+		"reply": map[string]any{"id": id},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ans2 := readUntil(t, c, "chat", nil)
+	if ans2.Message == nil || ans2.Message.Reply == nil {
+		t.Fatalf("ответ без выбора фрагмента: %+v", ans2.Message)
+	}
+	q := ans2.Message.Reply.Text
+	if n := len([]rune(q)); n > maxQuoteRunes || !strings.HasSuffix(q, "…") {
+		t.Errorf("длинная цитата не обрезана: %d рун, %q", n, q)
+	}
+
+	// Ссылка на несуществующее сообщение игнорируется.
+	if err := c.WriteJSON(map[string]any{
+		"type":  "chat",
+		"text":  "в пустоту",
+		"reply": map[string]any{"id": "nope", "text": "x"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ans3 := readUntil(t, c, "chat", nil)
+	if ans3.Message == nil || ans3.Message.Reply != nil {
+		t.Errorf("цитата на несуществующее сообщение: %+v", ans3.Message)
+	}
+
+	if m, ok := s.store.Get(id); !ok || m.ID != id {
+		t.Errorf("Store.Get(%q) = %+v, %v", id, m, ok)
+	}
+	if _, ok := s.store.Get("nope"); ok {
+		t.Error("Store.Get(nope) нашёл сообщение")
+	}
+	data, err := os.ReadFile(cfg.HistoryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"reply":{"id":"`+id+`"`) {
+		t.Errorf("в JSONL нет цитаты ответа:\n%s", data)
+	}
+}
+
 func TestHistoryBeforeUnknownID(t *testing.T) {
 	s, err := OpenStore("")
 	if err != nil {

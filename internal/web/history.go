@@ -15,6 +15,15 @@ import (
 	"time"
 )
 
+// ReplyRef — цитата сообщения, на которое отвечают. Хранит ID оригинала,
+// имя автора и сокращённый/выделенный фрагмент текста, чтобы цитата оставалась
+// читаемой даже после удаления исходного сообщения.
+type ReplyRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
 // Message — одно сообщение чата.
 type Message struct {
 	ID   string    `json:"id"`
@@ -28,6 +37,8 @@ type Message struct {
 	TZ       string `json:"tz,omitempty"`
 	// Голосовое сообщение (если есть): метаданные файла в voice-dir.
 	Voice *Voice `json:"voice,omitempty"`
+	// Ответ на другое сообщение (если есть).
+	Reply *ReplyRef `json:"reply,omitempty"`
 	// Служебные данные для файла истории: IP и User-Agent автора.
 	// Клиентам чата не передаются (см. Public).
 	IP string `json:"ip,omitempty"`
@@ -206,6 +217,21 @@ func (s *Store) rewriteLocked() error {
 	}
 	s.file = f
 	return nil
+}
+
+// Get возвращает сообщение по ID.
+func (s *Store) Get(id string) (Message, bool) {
+	if id == "" {
+		return Message{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if s.messages[i].ID == id {
+			return s.messages[i], true
+		}
+	}
+	return Message{}, false
 }
 
 // Last возвращает последние n сообщений в хронологическом порядке.
