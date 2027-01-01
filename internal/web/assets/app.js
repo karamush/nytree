@@ -531,13 +531,27 @@
     return `До Нового года: ${days} ${word} ${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`;
   }
 
-  function drawCentered(str, row, fg, bold) {
-    if (row < 0 || row >= rows) return;
-    const chars = Array.from(str);
-    const n = Math.min(chars.length, cols);
-    let x = Math.floor((cols - n) / 2);
-    if (x < 0) x = 0;
-    for (let i = 0; i < n; i++) setCell(x + i, row, chars[i], fg, bold);
+  // Текст под ёлкой рисуем целиком, а не по клеткам сетки: так браузер сам
+  // считает ширину emoji и составных символов, и они не наезжают друг на друга.
+  function drawTextLine(str, row, color, bold) {
+    if (!str || row < 0 || row >= rows) return;
+    const maxW = Math.max(20, vw - 16);
+    let size = fontSize;
+    let font = bold ? boldFont : regFont;
+    ctx.font = font;
+    let width = ctx.measureText(str).width;
+    if (width > maxW && width > 0) {
+      size = Math.max(8, Math.floor((fontSize * maxW) / width));
+      font = `${bold ? '700 ' : ''}${size}px ${FONT_STACK}`;
+      ctx.font = font;
+      width = ctx.measureText(str).width;
+    }
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+    const x = Math.max(0, (vw - width) / 2);
+    const y = offY + row * cellH + Math.max(0, (cellH - size) / 2);
+    ctx.fillText(str, x, y);
   }
 
   function drawFrame() {
@@ -548,15 +562,10 @@
     // экранах, где ёлка занимает почти всю ширину.
     if (fireworksActive()) drawFireworks();
 
-    const textColor = TEXT_PALETTE[Math.floor(frame / 10) % TEXT_PALETTE.length];
+    const textColor = PALETTE[TEXT_PALETTE[Math.floor(frame / 10) % TEXT_PALETTE.length]];
     const lines = captionLines();
-    for (let i = 0; i < lines.length; i++) {
-      drawCentered(lines[i], layout.textTop + i, textColor, true);
-    }
-    if (layout.countdownY >= 0) {
-      const cdColor = COUNTDOWN_PALETTE[Math.floor(frame / 10) % COUNTDOWN_PALETTE.length];
-      drawCentered(countdownText(new Date()), layout.countdownY, cdColor, true);
-    }
+    const countdown = layout.countdownY >= 0 ? countdownText(new Date()) : '';
+    const cdColor = PALETTE[COUNTDOWN_PALETTE[Math.floor(frame / 10) % COUNTDOWN_PALETTE.length]];
 
     ctx.fillStyle = '#17171a';
     ctx.fillRect(0, 0, vw, vh);
@@ -583,6 +592,10 @@
         ctx.fillText(ch, offX + x * cellW, offY + y * cellH + yPad);
       }
     }
+    for (let i = 0; i < lines.length; i++) {
+      drawTextLine(lines[i], layout.textTop + i, textColor, true);
+    }
+    if (countdown) drawTextLine(countdown, layout.countdownY, cdColor, true);
   }
 
   let lastTs = 0;
@@ -617,8 +630,10 @@
   const onlineEl = document.getElementById('online');
   const totalEl = document.getElementById('total');
   const messagesEl = document.getElementById('messages');
-  const loadEarlierBtn = document.getElementById('loadEarlier');
+  const historyLoader = document.getElementById('historyLoader');
+  const nameRow = document.getElementById('nameRow');
   const nameInput = document.getElementById('nameInput');
+  const settingsNameInput = document.getElementById('settingsNameInput');
   const msgInput = document.getElementById('msgInput');
   const chatForm = document.getElementById('chatForm');
   const micBtn = document.getElementById('micBtn');
@@ -653,6 +668,12 @@
   const voiceDeleteBtn = document.getElementById('voiceDelete');
   const voiceRedoBtn = document.getElementById('voiceRedo');
   const voiceSendBtn = document.getElementById('voiceSend');
+  const scrollDownBtn = document.getElementById('scrollDown');
+  const scrollDownCountEl = document.getElementById('scrollDownCount');
+  const replyBar = document.getElementById('replyBar');
+  const replyName = document.getElementById('replyName');
+  const replyQuote = document.getElementById('replyQuote');
+  const replyCancel = document.getElementById('replyCancel');
 
   const LS_NAME = 'nytree_name';
   const LS_COLLAPSED = 'nytree_chat_collapsed';
@@ -661,9 +682,11 @@
   const LS_SOUND = 'nytree_sound';
   const LS_MIC = 'nytree_mic_device';
   const MIN_CHAT_HEIGHT = 160;
+  const MIN_CHAT_WIDTH = 240;
   const MAX_CHAT_HEIGHT_MARGIN = 24;
 
   let customChatHeight = 0;
+  let customChatWidth = 0;
   try {
     const savedH = Math.round(Number(localStorage.getItem(LS_HEIGHT)));
     if (Number.isFinite(savedH) && savedH >= MIN_CHAT_HEIGHT) customChatHeight = savedH;
@@ -672,16 +695,29 @@
   function applyChatHeight() {
     if (chatEl.classList.contains('collapsed') || !customChatHeight) {
       chatEl.style.height = '';
+      updateScrollDownButton();
       return;
     }
     const maxH = Math.max(MIN_CHAT_HEIGHT, window.innerHeight - MAX_CHAT_HEIGHT_MARGIN);
     const h = Math.max(MIN_CHAT_HEIGHT, Math.min(customChatHeight, maxH));
     chatEl.style.height = h + 'px';
+    updateScrollDownButton();
   }
 
   function saveChatHeight() {
     if (!customChatHeight) return;
     try { localStorage.setItem(LS_HEIGHT, String(Math.round(customChatHeight))); } catch { /* ignore */ }
+  }
+
+  function applyChatWidth() {
+    if (chatEl.classList.contains('collapsed')) return;
+    if (!customChatWidth) {
+      chatEl.style.width = '';
+      return;
+    }
+    const maxW = Math.max(MIN_CHAT_WIDTH, window.innerWidth - 8);
+    const w = Math.max(MIN_CHAT_WIDTH, Math.min(customChatWidth, maxW));
+    chatEl.style.width = Math.round(w) + 'px';
   }
 
   const urlParams = new URLSearchParams(location.search);
@@ -690,6 +726,11 @@
   let ws = null;
   let myClientId = '';
   let myName = '';
+  let savedNameBeforeInit = '';
+  try {
+    savedNameBeforeInit = (localStorage.getItem(LS_NAME) || '').trim();
+  } catch { /* ignore */ }
+  let firstRunName = !savedNameBeforeInit;
   let unreadCount = 0;
   let reconnectTimer = null;
   let isModerator = false;
@@ -697,6 +738,10 @@
   let oldestId = '';
   let hasMoreHistory = false;
   let historyPending = false;
+  let pendingReply = null;
+  let newBelowCount = 0;
+  let errorTimer = null;
+  let rateLimitBase = '';
 
   // ---------- Мигание заголовка при новых сообщениях в неактивной вкладке ----------
 
@@ -999,7 +1044,12 @@
   document.addEventListener('click', (e) => {
     if (!e.target.closest || !e.target.closest('.msg-time.has-tz, .msg-tz')) hideTzTip();
   });
-  messagesEl.addEventListener('scroll', hideTzTip);
+  messagesEl.addEventListener('scroll', () => {
+    hideTzTip();
+    if (isNearBottom() && newBelowCount > 0) newBelowCount = 0;
+    updateScrollDownButton();
+    maybeLoadEarlier();
+  });
   window.addEventListener('resize', hideTzTip);
 
   function fmtVoiceClock(sec) {
@@ -1505,6 +1555,86 @@
     return player;
   }
 
+  function fmtMsgTime(d, now = new Date()) {
+    if (Number.isNaN(d.getTime())) return '';
+    const hms = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    const sameDay = d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return hms;
+    const dm = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`;
+    if (d.getFullYear() === now.getFullYear()) return `${dm} ${hms}`;
+    return `${dm}.${d.getFullYear()} ${hms}`;
+  }
+
+  function sliceGraphemes(str, max) {
+    str = String(str ?? '');
+    try {
+      if (window.Intl && Intl.Segmenter) {
+        const seg = new Intl.Segmenter('ru', { granularity: 'grapheme' });
+        let out = '';
+        let n = 0;
+        for (const part of seg.segment(str)) {
+          if (n >= max) return out + '…';
+          out += part.segment;
+          n++;
+        }
+        return out;
+      }
+    } catch { /* ignore */ }
+    const chars = Array.from(str);
+    return chars.length > max ? chars.slice(0, max).join('') + '…' : str;
+  }
+
+  function selectedQuoteFrom(item) {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+    const textEl = item.querySelector('.msg-text');
+    if (!textEl) return '';
+    const range = sel.getRangeAt(0);
+    if (!textEl.contains(range.startContainer) || !textEl.contains(range.endContainer)) return '';
+    return sel.toString().trim();
+  }
+
+  function startReply(m, quote) {
+    if (!m || !m.id) return;
+    const q = String(quote || '').trim();
+    pendingReply = { id: m.id, name: m.name || '', quote: q };
+    replyName.textContent = m.name ? `— ${m.name}` : '';
+    if (q) {
+      replyQuote.textContent = sliceGraphemes(q, 140);
+    } else {
+      const txt = decodeNewlines(m.text || '');
+      if (txt) replyQuote.textContent = sliceGraphemes(txt, 140);
+      else if (m.voice && m.voice.id) replyQuote.textContent = '🎤 Голосовое сообщение';
+      else replyQuote.textContent = 'Сообщение';
+    }
+    replyBar.hidden = false;
+    msgInput.focus();
+    maybeReload();
+  }
+
+  function clearPendingReply() {
+    if (!pendingReply && replyBar.hidden) return;
+    pendingReply = null;
+    replyBar.hidden = true;
+    replyName.textContent = '';
+    replyQuote.textContent = '';
+  }
+
+  replyCancel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    clearPendingReply();
+    maybeReload();
+  });
+
+  function refreshMessageTimes() {
+    const now = new Date();
+    for (const el of messagesEl.querySelectorAll('.msg-time[data-ts]')) {
+      el.textContent = fmtMsgTime(new Date(el.dataset.ts), now);
+    }
+  }
+  setInterval(refreshMessageTimes, 30000);
+
   function buildMessageEl(m) {
     const item = document.createElement('div');
     item.className = 'msg';
@@ -1519,9 +1649,8 @@
     const time = document.createElement('span');
     time.className = 'msg-time';
     const d = new Date(m.ts);
-    time.textContent = Number.isNaN(d.getTime())
-      ? ''
-      : d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    if (m.ts) time.dataset.ts = m.ts;
+    time.textContent = fmtMsgTime(d);
     head.append(author, ' ', time);
 
     // Если автор писал из другого часового пояса — показываем разницу с
@@ -1560,24 +1689,73 @@
       }
     }
 
-    // Кнопка удаления — только у модератора (клиент с ключом из URL).
-    if (isModerator && m.id) {
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'msg-delete';
-      del.textContent = '×';
-      del.title = 'Удалить сообщение';
-      del.setAttribute('aria-label', 'Удалить сообщение');
-      del.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!send({ type: 'delete', id: m.id })) {
-          errorEl.textContent = 'Нет соединения с сервером…';
-        }
+    if (m.id) {
+      const actions = document.createElement('span');
+      actions.className = 'msg-actions';
+
+      const reply = document.createElement('button');
+      reply.type = 'button';
+      reply.className = 'msg-reply';
+      reply.textContent = '↩';
+      reply.title = 'Ответить';
+      reply.setAttribute('aria-label', 'Ответить');
+      let lastQuote = '';
+      // Выделение может сброситься при нажатии на кнопку, поэтому запоминаем
+      // выделенный фрагмент ещё до клика.
+      reply.addEventListener('pointerdown', () => {
+        lastQuote = selectedQuoteFrom(item);
       });
-      head.append(del);
+      reply.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cur = selectedQuoteFrom(item) || lastQuote;
+        lastQuote = '';
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && sel.removeAllRanges) {
+          try { sel.removeAllRanges(); } catch { /* ignore */ }
+        }
+        startReply(m, cur);
+      });
+      actions.append(reply);
+
+      // Кнопка удаления — только у модератора (клиент с ключом из URL).
+      if (isModerator) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'msg-delete';
+        del.textContent = '×';
+        del.title = 'Удалить сообщение';
+        del.setAttribute('aria-label', 'Удалить сообщение');
+        del.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!send({ type: 'delete', id: m.id })) {
+            setChatError('Нет соединения с сервером…');
+          }
+        });
+        actions.append(del);
+      }
+      head.append(actions);
     }
 
     item.append(head);
+
+    if (m.reply && m.reply.id) {
+      const quote = document.createElement('button');
+      quote.type = 'button';
+      quote.className = 'msg-quote';
+      quote.title = 'Перейти к сообщению';
+      const qAuthor = document.createElement('span');
+      qAuthor.className = 'msg-quote-author';
+      qAuthor.textContent = `↩ ${m.reply.name || '…'}`;
+      const qText = document.createElement('span');
+      qText.className = 'msg-quote-text';
+      qText.textContent = m.reply.text ? decodeNewlines(m.reply.text) : '🎤 Голосовое сообщение';
+      quote.append(qAuthor, qText);
+      quote.addEventListener('click', (e) => {
+        e.stopPropagation();
+        jumpToMessage(m.reply.id);
+      });
+      item.append(quote);
+    }
 
     const txt = decodeNewlines(m.text || '');
     if (txt) {
@@ -1600,18 +1778,114 @@
     return item;
   }
 
+  const NEAR_BOTTOM_PX = 40;
+
+  function distanceFromBottom() {
+    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+  }
+
+  function isNearBottom() {
+    return distanceFromBottom() <= NEAR_BOTTOM_PX;
+  }
+
+  function updateScrollDownButton() {
+    const show = distanceFromBottom() > NEAR_BOTTOM_PX;
+    scrollDownBtn.hidden = !show;
+    if (newBelowCount > 0) {
+      scrollDownCountEl.hidden = false;
+      scrollDownCountEl.textContent = newBelowCount > 99 ? '99+' : String(newBelowCount);
+      scrollDownBtn.title = `Вниз (новых: ${newBelowCount})`;
+      scrollDownBtn.setAttribute('aria-label', `Вниз, новых сообщений: ${newBelowCount}`);
+    } else {
+      scrollDownCountEl.hidden = true;
+      scrollDownCountEl.textContent = '';
+      scrollDownBtn.title = 'Вниз';
+      scrollDownBtn.setAttribute('aria-label', 'Вниз');
+    }
+  }
+
+  function scrollMessagesToBottom(smooth = false) {
+    newBelowCount = 0;
+    if (smooth) {
+      messagesEl.scrollTo({ top: messagesEl.scrollHeight, behavior: 'smooth' });
+    } else {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+    updateScrollDownButton();
+  }
+
+  scrollDownBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    scrollMessagesToBottom(true);
+  });
+
+  function jumpToMessage(id) {
+    let target = null;
+    for (const el of messagesEl.querySelectorAll('.msg')) {
+      if (el.dataset.id === id) {
+        target = el;
+        break;
+      }
+    }
+    if (!target) return;
+    const mr = messagesEl.getBoundingClientRect();
+    const tr = target.getBoundingClientRect();
+    const top = messagesEl.scrollTop + (tr.top - mr.top) -
+      Math.max(8, (messagesEl.clientHeight - tr.height) / 2);
+    messagesEl.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    target.classList.remove('msg-flash');
+    void target.offsetWidth;
+    target.classList.add('msg-flash');
+    clearTimeout(target._flashTimer);
+    target._flashTimer = setTimeout(() => {
+      target.classList.remove('msg-flash');
+      target._flashTimer = null;
+    }, 1600);
+  }
+
   function addMessage(m, scroll = true) {
     // Убираем заглушку «Пока тихо…», как только появилось настоящее сообщение.
     const hint = messagesEl.querySelector('.msg.system');
     if (hint) hint.remove();
+    const wasNear = isNearBottom();
     messagesEl.append(buildMessageEl(m));
-    if (scroll) messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (scroll) {
+      if (wasNear) {
+        scrollMessagesToBottom();
+      } else {
+        newBelowCount++;
+        updateScrollDownButton();
+      }
+    } else {
+      updateScrollDownButton();
+    }
   }
 
-  function updateLoadEarlier() {
-    loadEarlierBtn.hidden = !hasMoreHistory || !oldestId;
-    loadEarlierBtn.disabled = historyPending;
-    loadEarlierBtn.textContent = historyPending ? 'Загрузка…' : 'Показать более ранние';
+  const LOAD_EARLIER_PX = 80;
+
+  function updateHistoryLoader() {
+    historyLoader.hidden = !historyPending;
+  }
+
+  function requestEarlier() {
+    if (!hasMoreHistory || !oldestId || historyPending) return false;
+    historyPending = true;
+    updateHistoryLoader();
+    if (!send({ type: 'history', before: oldestId })) {
+      historyPending = false;
+      updateHistoryLoader();
+      setChatError('Нет соединения с сервером…');
+      return false;
+    }
+    return true;
+  }
+
+  function maybeLoadEarlier() {
+    if (!hasMoreHistory || !oldestId || historyPending) return;
+    if (chatEl.classList.contains('collapsed')) return;
+    if (messagesEl.clientHeight <= 0) return;
+    if (messagesEl.scrollTop > LOAD_EARLIER_PX) return;
+    requestEarlier();
   }
 
   function prependHistory(list) {
@@ -1627,6 +1901,7 @@
     if (firstId) oldestId = firstId;
     // Сохраняем позицию чтения: новые старые сообщения не должны «дёргать» ленту.
     messagesEl.scrollTop = prevTop + (messagesEl.scrollHeight - prevHeight);
+    updateScrollDownButton();
   }
 
   function firstMessageId() {
@@ -1647,13 +1922,15 @@
       }
     }
     if (removed) {
+      if (pendingReply && pendingReply.id === id) clearPendingReply();
       if (!messagesEl.querySelector('.msg')) {
         addSystem('Пока тихо — напишите первое сообщение!');
       }
       if (oldestId === id) {
         oldestId = firstMessageId();
-        updateLoadEarlier();
+        updateHistoryLoader();
       }
+      updateScrollDownButton();
     }
     return removed;
   }
@@ -1663,7 +1940,7 @@
     item.className = 'msg system';
     item.textContent = text;
     messagesEl.append(item);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scrollMessagesToBottom();
   }
 
   function send(obj) {
@@ -1698,7 +1975,7 @@
 
   function sendSettings(settings) {
     if (!send({ type: 'settings', settings })) {
-      errorEl.textContent = 'Нет соединения с сервером…';
+      setChatError('Нет соединения с сервером…');
     }
   }
 
@@ -1725,6 +2002,46 @@
   modTitle.addEventListener('input', () => queueSetting('title', modTitle));
   modText.addEventListener('input', () => queueSetting('text', modText));
 
+  function stopErrorTimer() {
+    if (errorTimer) {
+      clearInterval(errorTimer);
+      errorTimer = null;
+    }
+    rateLimitBase = '';
+  }
+
+  function clearChatError() {
+    stopErrorTimer();
+    errorEl.textContent = '';
+  }
+
+  function setChatError(text) {
+    stopErrorTimer();
+    errorEl.textContent = text;
+  }
+
+  function rateLimitBaseText(msg) {
+    let text = String(msg.error || 'Слишком часто!');
+    text = text.replace(/\s*Повторите через\s+\d+\s*с\.?\s*$/i, '').trim();
+    return text || 'Слишком часто!';
+  }
+
+  function startRateLimitCountdown(base, waitSeconds) {
+    stopErrorTimer();
+    rateLimitBase = base;
+    let left = Math.max(1, Math.floor(Number(waitSeconds) || 1));
+    const render = () => {
+      if (left <= 0) {
+        clearChatError();
+        return;
+      }
+      errorEl.textContent = `${rateLimitBase} Повторите через ${left} с.`;
+      left--;
+    };
+    render();
+    errorTimer = setInterval(render, 1000);
+  }
+
   function handleServer(msg) {
     switch (msg.type) {
       case 'init': {
@@ -1740,8 +2057,9 @@
           saved = myName;
           localStorage.setItem(LS_NAME, myName);
         }
-        nameInput.value = saved || myName;
+        setNameInputs(saved || myName);
         if (saved && saved !== myName) send({ type: 'name', name: saved });
+        nameRow.hidden = !firstRunName;
         unreadCount = 0;
         updateUnread();
         for (const el of Array.from(messagesEl.querySelectorAll('.msg'))) {
@@ -1757,8 +2075,11 @@
         setTotal(typeof msg.total === 'number' ? msg.total : history.length);
         history.forEach((m) => addMessage(m, false));
         if (!history.length) addSystem('Пока тихо — напишите первое сообщение!');
-        updateLoadEarlier();
+        updateHistoryLoader();
+        newBelowCount = 0;
         messagesEl.scrollTop = messagesEl.scrollHeight;
+        updateScrollDownButton();
+        maybeLoadEarlier();
         setOnline(msg.online || 0);
         break;
       }
@@ -1772,12 +2093,18 @@
         }
         if (typeof msg.total === 'number') setTotal(msg.total);
         hasMoreHistory = !!msg.hasMore && !!(msg.messages && msg.messages.length);
-        updateLoadEarlier();
+        updateHistoryLoader();
+        maybeLoadEarlier();
         break;
       case 'chat':
         if (msg.message) {
           const own = !!(msg.clientId && myClientId && msg.clientId === myClientId);
-          addMessage(msg.message);
+          if (own) {
+            addMessage(msg.message, false);
+            scrollMessagesToBottom();
+          } else {
+            addMessage(msg.message);
+          }
           if (typeof msg.total === 'number') setTotal(msg.total);
           else setTotal(totalMessages + 1);
           if (!own) {
@@ -1805,11 +2132,15 @@
         break;
       case 'name':
         myName = msg.name || myName;
-        nameInput.value = myName;
+        setNameInputs(myName);
         localStorage.setItem(LS_NAME, myName);
         break;
       case 'error':
-        errorEl.textContent = msg.error || 'Ошибка';
+        if (msg.code === 'rate_limit' && Number.isFinite(Number(msg.retryAfter))) {
+          startRateLimitCountdown(rateLimitBaseText(msg), Number(msg.retryAfter));
+        } else {
+          setChatError(msg.error || 'Ошибка');
+        }
         if (msg.code === 'voice_not_found') {
           resetVoice();
         }
@@ -1822,7 +2153,7 @@
     const query = modKey ? `?mod=${encodeURIComponent(modKey)}` : '';
     ws = new WebSocket(`${proto}://${location.host}/ws${query}`);
     ws.onopen = () => {
-      errorEl.textContent = '';
+      clearChatError();
     };
     ws.onmessage = (ev) => {
       let msg;
@@ -1835,6 +2166,8 @@
     };
     ws.onclose = () => {
       ws = null;
+      historyPending = false;
+      updateHistoryLoader();
       setOnline(0);
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connect, 2000);
@@ -1844,42 +2177,62 @@
     };
   }
 
-  function applyName() {
-    const v = nameInput.value.trim();
+  function setNameInputs(value) {
+    if (nameInput.value !== value) nameInput.value = value;
+    if (settingsNameInput.value !== value) settingsNameInput.value = value;
+  }
+
+  function otherNameInput(input) {
+    return input === nameInput ? settingsNameInput : nameInput;
+  }
+
+  function finishNameOnboarding() {
+    if (!firstRunName) return;
+    firstRunName = false;
+    nameRow.hidden = true;
+  }
+
+  function applyNameFrom(input) {
+    const v = input.value.trim();
     if (!v) {
-      nameInput.value = myName;
+      input.value = myName;
+      setNameInputs(myName);
       return;
     }
+    if (input.value !== v) input.value = v;
+    const other = otherNameInput(input);
+    if (other.value !== v) other.value = v;
     if (v !== myName) {
+      myName = v;
       localStorage.setItem(LS_NAME, v);
       send({ type: 'name', name: v });
     }
+    if (input === settingsNameInput) finishNameOnboarding();
   }
 
   // Выбранное имя сразу сохраняется в localStorage — даже если пользователь
   // закроет вкладку, не нажав Enter и не уводя фокус с поля.
-  nameInput.addEventListener('input', () => {
-    const v = nameInput.value.trim();
-    if (v) localStorage.setItem(LS_NAME, v);
-  });
-  nameInput.addEventListener('change', applyName);
-  nameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      applyName();
-      nameInput.blur();
-    }
-  });
+  for (const input of [nameInput, settingsNameInput]) {
+    input.addEventListener('input', () => {
+      const v = input.value.trim();
+      if (v) localStorage.setItem(LS_NAME, v);
+      const other = otherNameInput(input);
+      if (other.value !== input.value) other.value = input.value;
+    });
+    input.addEventListener('change', () => applyNameFrom(input));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyNameFrom(input);
+        input.blur();
+      }
+    });
+  }
 
-  loadEarlierBtn.addEventListener('click', () => {
-    if (historyPending || !oldestId) return;
-    historyPending = true;
-    updateLoadEarlier();
-    if (!send({ type: 'history', before: oldestId })) {
-      historyPending = false;
-      updateLoadEarlier();
-      errorEl.textContent = 'Нет соединения с сервером…';
-    }
+  nameInput.addEventListener('blur', () => {
+    if (!firstRunName) return;
+    applyNameFrom(nameInput);
+    finishNameOnboarding();
   });
 
   chatForm.addEventListener('submit', (e) => {
@@ -1892,13 +2245,16 @@
       offset: localTzOffset(),
       zone: tzZoneName(),
     };
+    if (pendingReply) payload.reply = { id: pendingReply.id, text: pendingReply.quote || '' };
     if (send(payload)) {
+      clearPendingReply();
+      finishNameOnboarding();
       msgInput.value = '';
       syncMicButton();
-      errorEl.textContent = '';
+      clearChatError();
       maybeReload();
     } else {
-      errorEl.textContent = 'Нет соединения с сервером…';
+      setChatError('Нет соединения с сервером…');
     }
   });
 
@@ -2272,7 +2628,7 @@
     voice.chunks = [];
     if (!blob.size) {
       resetVoice();
-      errorEl.textContent = 'Запись получилась пустой — попробуйте ещё раз.';
+      setChatError('Запись получилась пустой — попробуйте ещё раз.');
       return;
     }
     const elapsed = Math.min(MAX_VOICE_SEC, Math.max(0, (Date.now() - voice.startedAt) / 1000));
@@ -2295,7 +2651,7 @@
   async function startRecording() {
     if (voice.starting) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
-      errorEl.textContent = 'Запись голосовых не поддерживается этим браузером.';
+      setChatError('Запись голосовых не поддерживается этим браузером.');
       return;
     }
     clearVoiceResources();
@@ -2312,8 +2668,8 @@
     } catch (err) {
       voice.starting = false;
       updateVoiceButtons();
-      errorEl.textContent = 'Не удалось получить доступ к микрофону' +
-        (err && err.name === 'NotAllowedError' ? ': разрешение отклонено.' : '.');
+      setChatError('Не удалось получить доступ к микрофону' +
+        (err && err.name === 'NotAllowedError' ? ': разрешение отклонено.' : '.'));
       maybeReload();
       return;
     }
@@ -2343,7 +2699,7 @@
         if (ev.data && ev.data.size) voice.chunks.push(ev.data);
       };
       rec.onerror = () => {
-        errorEl.textContent = 'Ошибка записи голосового.';
+        setChatError('Ошибка записи голосового.');
         resetVoice();
       };
       rec.onstop = () => finalizeRecording();
@@ -2354,11 +2710,11 @@
       updateRecordingTime();
       voice.timer = setInterval(updateRecordingTime, 200);
       updateVoiceButtons();
-      errorEl.textContent = '';
+      clearChatError();
     } catch {
       stopVoiceStream();
       resetVoice();
-      errorEl.textContent = 'Не удалось начать запись голосового.';
+      setChatError('Не удалось начать запись голосового.');
     }
   }
 
@@ -2384,22 +2740,27 @@
       }
       const meta = await res.json();
       if (!meta || !meta.id) throw new Error('сервер не вернул ID голосового');
-      if (!send({
+      const payload = {
         type: 'chat',
         text: '',
         voiceId: meta.id,
         offset: localTzOffset(),
         zone: tzZoneName(),
-      })) {
+      };
+      if (pendingReply) payload.reply = { id: pendingReply.id, text: pendingReply.quote || '' };
+      if (!send(payload)) {
         throw new Error('Нет соединения с сервером…');
       }
       resetVoice();
-      errorEl.textContent = '';
+      clearPendingReply();
+      finishNameOnboarding();
+      clearChatError();
+      maybeReload();
     } catch (err) {
       voice.uploading = false;
       voiceStatus.textContent = voice.limitReached ? `Лимит ${fmtVoiceClock(MAX_VOICE_SEC)} — запись остановлена` : 'Готово к отправке';
       updateVoiceButtons();
-      errorEl.textContent = 'Не удалось отправить голосовое: ' + (err && err.message ? err.message : 'ошибка');
+      setChatError('Не удалось отправить голосовое: ' + (err && err.message ? err.message : 'ошибка'));
     }
   }
 
@@ -2426,7 +2787,7 @@
   let reloading = false;
 
   function hasPendingInput() {
-    return (msgInput && msgInput.value.trim() !== '') || voiceBusy();
+    return (msgInput && msgInput.value.trim() !== '') || voiceBusy() || !!pendingReply;
   }
 
   function reloadToVersion(v) {
@@ -2500,15 +2861,20 @@
     collapseBtn.setAttribute('aria-label', title);
     if (persist) localStorage.setItem(LS_COLLAPSED, collapsed ? '1' : '0');
     if (chatEl.classList.contains('dragged')) {
-      // После перетаскивания ширина зафиксирована инлайном — пересчитываем её
-      // под новое состояние (свёрнутое — по ширине заголовка, развёрнутое — как в CSS).
-      chatEl.style.width = collapsed
-        ? ''
-        : Math.min(window.innerWidth - (window.innerWidth <= 600 ? 16 : 32), 350) + 'px';
+      // После перетаскивания/изменения ширины ширина зафиксирована инлайном:
+      // в свёрнутом виде прячем её (по ширине заголовка), в развёрнутом — возвращаем.
+      if (collapsed) {
+        const r = chatEl.getBoundingClientRect();
+        if (r.width) customChatWidth = Math.round(r.width);
+        chatEl.style.width = '';
+      } else {
+        applyChatWidth();
+      }
     }
     applyChatHeight();
     clampChat();
     saveChatPos();
+    if (!collapsed) maybeLoadEarlier();
   }
 
   collapseBtn.addEventListener('click', (e) => {
@@ -2517,7 +2883,7 @@
   });
 
   const collapsedPref = localStorage.getItem(LS_COLLAPSED);
-  if (collapsedPref === '1' || (collapsedPref === null && window.innerWidth < 520)) {
+  if (collapsedPref === '1' || (collapsedPref === null && window.innerWidth < 520 && !firstRunName)) {
     setCollapsed(true, collapsedPref !== null);
   } else {
     applyChatHeight();
@@ -2569,10 +2935,97 @@
   chatResizeEl.addEventListener('pointerup', endHeightResize);
   chatResizeEl.addEventListener('pointercancel', endHeightResize);
 
+  let widthResize = null;
+
+  function startWidthResize(handle, side, e) {
+    if (chatEl.classList.contains('collapsed')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const rect = chatEl.getBoundingClientRect();
+    if (!chatEl.classList.contains('dragged')) {
+      chatEl.classList.add('dragged');
+      chatEl.style.left = rect.left + 'px';
+      chatEl.style.top = rect.top + 'px';
+      chatEl.style.right = 'auto';
+      chatEl.style.bottom = 'auto';
+      customChatWidth = Math.round(rect.width);
+      chatEl.style.width = customChatWidth + 'px';
+    }
+    widthResize = {
+      handle,
+      side,
+      startX: e.clientX,
+      startWidth: rect.width,
+      startLeft: rect.left,
+      startTop: rect.top,
+    };
+    chatEl.classList.add('resizing', 'resizing-x');
+    try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function moveWidthResize(e) {
+    if (!widthResize) return;
+    const dx = e.clientX - widthResize.startX;
+    const minW = MIN_CHAT_WIDTH;
+    const maxW = Math.max(minW, window.innerWidth - 8);
+    let width;
+    let left;
+    if (widthResize.side === 'left') {
+      const rightEdge = widthResize.startLeft + widthResize.startWidth;
+      width = widthResize.startWidth - dx;
+      width = Math.min(width, maxW, rightEdge - 4);
+      width = Math.max(minW, width);
+      left = rightEdge - width;
+      if (left < 4) {
+        left = 4;
+        width = Math.max(minW, Math.min(width, rightEdge - 4));
+      }
+    } else {
+      const maxByViewport = window.innerWidth - 4 - widthResize.startLeft;
+      width = widthResize.startWidth + dx;
+      width = Math.min(width, maxW, maxByViewport);
+      width = Math.max(minW, width);
+      left = widthResize.startLeft;
+    }
+    customChatWidth = Math.round(width);
+    chatEl.style.width = customChatWidth + 'px';
+    chatEl.style.left = Math.round(left) + 'px';
+    chatEl.style.top = Math.round(widthResize.startTop) + 'px';
+  }
+
+  function endWidthResize(e) {
+    if (!widthResize) return;
+    const { handle } = widthResize;
+    widthResize = null;
+    chatEl.classList.remove('resizing', 'resizing-x');
+    try {
+      if (e && e.pointerId !== undefined) handle.releasePointerCapture(e.pointerId);
+    } catch { /* ignore */ }
+    clampChat();
+    saveChatPos();
+  }
+
+  for (const handle of document.querySelectorAll('.chat-resize-x')) {
+    const side = handle.classList.contains('chat-resize-left') ? 'left' : 'right';
+    handle.addEventListener('pointerdown', (e) => startWidthResize(handle, side, e));
+    handle.addEventListener('pointermove', moveWidthResize);
+    handle.addEventListener('pointerup', endWidthResize);
+    handle.addEventListener('pointercancel', endWidthResize);
+  }
+
   function clampChat() {
     if (!chatEl.classList.contains('dragged')) return;
-    const rect = chatEl.getBoundingClientRect();
+    let rect = chatEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    if (!chatEl.classList.contains('collapsed')) {
+      const maxW = Math.max(MIN_CHAT_WIDTH, window.innerWidth - 8);
+      if (rect.width > maxW) {
+        customChatWidth = Math.round(maxW);
+        chatEl.style.width = customChatWidth + 'px';
+        rect = chatEl.getBoundingClientRect();
+      }
+    }
     const x = Math.max(4, Math.min(rect.left, window.innerWidth - rect.width - 4));
     const y = Math.max(4, Math.min(rect.top, window.innerHeight - rect.height - 4));
     chatEl.style.left = x + 'px';
@@ -2583,11 +3036,14 @@
     if (!chatEl.classList.contains('dragged')) return;
     const rect = chatEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    const collapsed = chatEl.classList.contains('collapsed');
+    const width = Math.round(collapsed ? (customChatWidth || rect.width) : rect.width);
+    if (!collapsed && width > 0) customChatWidth = width;
     try {
       localStorage.setItem(LS_POS, JSON.stringify({
         left: Math.round(rect.left),
         top: Math.round(rect.top),
-        width: Math.round(rect.width),
+        width,
       }));
     } catch { /* ignore */ }
   }
@@ -2604,8 +3060,9 @@
     chatEl.style.right = 'auto';
     chatEl.style.bottom = 'auto';
     if (Number.isFinite(saved.width) && saved.width > 0) {
-      chatEl.style.width = Math.round(saved.width) + 'px';
+      customChatWidth = Math.max(MIN_CHAT_WIDTH, Math.round(saved.width));
     }
+    applyChatWidth();
     requestAnimationFrame(() => {
       clampChat();
       saveChatPos();
@@ -2618,6 +3075,7 @@
     const rect = chatEl.getBoundingClientRect();
     drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
     chatEl.classList.add('dragged');
+    customChatWidth = Math.round(rect.width);
     chatEl.style.left = rect.left + 'px';
     chatEl.style.top = rect.top + 'px';
     chatEl.style.width = rect.width + 'px';
@@ -2657,6 +3115,7 @@
       layoutAll();
       drawFrame();
       applyChatHeight();
+      applyChatWidth();
       clampChat();
       saveChatPos();
     });

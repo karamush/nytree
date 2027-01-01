@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#17171a">
   <meta name="app-version" content="{{VERSION}}">
   <title>Новогодняя ёлка</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -20,6 +21,8 @@
 
   <div id="chat" class="chat">
     <div id="chatResize" class="chat-resize" title="Изменить высоту" aria-hidden="true"></div>
+    <div id="chatResizeLeft" class="chat-resize-x chat-resize-left" title="Изменить ширину" aria-hidden="true"></div>
+    <div id="chatResizeRight" class="chat-resize-x chat-resize-right" title="Изменить ширину" aria-hidden="true"></div>
     <div class="chat-header" id="dragHandle">
       <span class="chat-title">🎄 Чат</span>
       <span id="total" class="chat-total" title="Всего сообщений">0</span>
@@ -46,6 +49,9 @@
         </div>
         <div class="settings-section">
           <div class="mod-head">Настройки чата</div>
+          <label class="mod-row"><span>Имя</span>
+            <input id="settingsNameInput" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Случайное новогоднее имя">
+          </label>
           <div class="mod-checks">
             <label class="mod-check"><input id="soundEnabled" type="checkbox"> Звук новых сообщений</label>
           </div>
@@ -54,12 +60,20 @@
           </label>
         </div>
       </div>
-      <div class="name-row">
+      <div id="nameRow" class="name-row" hidden>
         <label for="nameInput">Имя</label>
         <input id="nameInput" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Случайное новогоднее имя">
       </div>
-      <button id="loadEarlier" class="load-earlier" type="button" hidden>Показать более ранние</button>
-      <div id="messages" class="messages" role="log" aria-live="polite"></div>
+      <div class="messages-wrap">
+        <div id="historyLoader" class="history-loader" hidden>
+          <span class="history-spinner" aria-hidden="true"></span> Загрузка…
+        </div>
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+        <button id="scrollDown" class="scroll-down" type="button" title="Вниз" aria-label="Вниз" hidden>
+          <span class="scroll-down-icon" aria-hidden="true">↓</span>
+          <span id="scrollDownCount" class="scroll-down-count" hidden></span>
+        </button>
+      </div>
       <div id="voicePanel" class="voice-panel" hidden>
         <div class="voice-row">
           <span id="voiceDot" class="voice-dot" hidden>●</span>
@@ -75,6 +89,13 @@
           <button id="voiceRedo" class="icon-btn" type="button" title="Записать заново" aria-label="Записать заново" hidden>↺</button>
           <button id="voiceSend" class="voice-send" type="button" title="Отправить голосовое" aria-label="Отправить голосовое" hidden>➤</button>
         </div>
+      </div>
+      <div id="replyBar" class="reply-bar" hidden>
+        <div class="reply-bar-main">
+          <div class="reply-bar-head">↩ Ответ <span id="replyName"></span></div>
+          <div id="replyQuote" class="reply-bar-quote"></div>
+        </div>
+        <button id="replyCancel" class="icon-btn" type="button" title="Отменить ответ" aria-label="Отменить ответ">×</button>
       </div>
       <div id="error" class="chat-error" role="alert"></div>
       <form id="chatForm" class="chat-form" autocomplete="off">

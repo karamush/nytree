@@ -54,7 +54,8 @@ body {
   display: none;
 }
 
-.chat.collapsed .chat-resize {
+.chat.collapsed .chat-resize,
+.chat.collapsed .chat-resize-x {
   display: none;
 }
 
@@ -91,6 +92,43 @@ body {
 
 .chat-resize:hover::after,
 .chat.resizing .chat-resize::after {
+  opacity: 1;
+}
+
+.chat-resize-x {
+  position: absolute;
+  top: 48px;
+  bottom: 0;
+  z-index: 2;
+  width: 8px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.chat-resize-left {
+  left: 0;
+}
+
+.chat-resize-right {
+  right: 0;
+}
+
+.chat-resize-x::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 34px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity 0.15s ease;
+}
+
+.chat-resize-x:hover::after,
+.chat.resizing-x .chat-resize-x::after {
   opacity: 1;
 }
 
@@ -302,16 +340,111 @@ input[type="text"]:focus {
   font-size: 13px;
 }
 
+.messages-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.history-loader {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: #dfe8ff;
+  white-space: nowrap;
+  background: rgba(28, 28, 42, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.history-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #9fd0ff;
+  border-radius: 50%;
+  animation: history-spin 0.8s linear infinite;
+}
+
+@keyframes history-spin {
+  to { transform: rotate(360deg); }
+}
+
 .messages {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 9px;
   padding: 4px 2px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}
+
+.scroll-down {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: #fff;
+  background: rgba(28, 28, 42, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.scroll-down:hover {
+  background: rgba(45, 45, 65, 0.96);
+}
+
+.scroll-down:active {
+  transform: scale(0.94);
+}
+
+.scroll-down-icon {
+  pointer-events: none;
+}
+
+.scroll-down-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  background: #e5484d;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px rgba(18, 18, 28, 0.9);
+  pointer-events: none;
 }
 
 .msg {
@@ -319,6 +452,22 @@ input[type="text"]:focus {
   line-height: 1.35;
   overflow-wrap: anywhere;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  border-radius: 8px;
+}
+
+.msg.msg-flash {
+  animation: msg-flash 1.5s ease;
+}
+
+@keyframes msg-flash {
+  0%, 25% {
+    background: rgba(120, 200, 255, 0.2);
+    box-shadow: 0 0 0 4px rgba(120, 200, 255, 0.12);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 4px rgba(120, 200, 255, 0);
+  }
 }
 
 .msg-head {
@@ -351,8 +500,16 @@ input[type="text"]:focus {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 
-.msg-delete {
+.msg-actions {
   margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.msg-delete,
+.msg-reply {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -369,9 +526,103 @@ input[type="text"]:focus {
   cursor: pointer;
 }
 
+.msg-reply {
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.msg-reply:hover {
+  opacity: 1;
+  color: #fff;
+  background: rgba(120, 200, 255, 0.3);
+}
+
 .msg-delete:hover {
   color: #fff;
   background: rgba(229, 72, 77, 0.75);
+}
+
+.msg-quote {
+  display: block;
+  width: 100%;
+  margin: 3px 0;
+  padding: 3px 7px 4px;
+  font: inherit;
+  text-align: left;
+  color: #dfe8ff;
+  background: rgba(255, 255, 255, 0.055);
+  border: none;
+  border-left: 2px solid rgba(120, 200, 255, 0.55);
+  border-radius: 0 6px 6px 0;
+  cursor: pointer;
+}
+
+.msg-quote:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.msg-quote-author {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #9fd0ff;
+}
+
+.msg-quote-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.3;
+  color: rgba(240, 240, 248, 0.82);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-shadow: none;
+}
+
+.reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px 5px 9px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 2px solid rgba(120, 200, 255, 0.55);
+  border-radius: 8px;
+}
+
+.reply-bar-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.reply-bar-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: #9fd0ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-bar-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12px;
+  color: rgba(240, 240, 248, 0.78);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reply-bar .icon-btn {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
 }
 
 .tz-tip {
@@ -400,27 +651,6 @@ input[type="text"]:focus {
 
 .msg-voice {
   margin-top: 4px;
-}
-
-.load-earlier {
-  align-self: center;
-  flex-shrink: 0;
-  padding: 3px 12px;
-  font-size: 11px;
-  color: #dfe8ff;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.load-earlier:hover {
-  background: rgba(255, 255, 255, 0.15);
-}
-
-.load-earlier:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 /* ---------- Голосовые сообщения ---------- */
